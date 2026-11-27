@@ -2,6 +2,7 @@ package com.indexdata.reservoir.server;
 
 import com.indexdata.reservoir.server.db.OaiPmhClientRepository;
 import com.indexdata.reservoir.server.entity.GlobalRecordJson;
+import com.indexdata.reservoir.server.entity.IngestOutcome;
 import com.indexdata.reservoir.server.entity.OaiPmhClient;
 import com.indexdata.reservoir.server.entity.OaiPmhJobStatus;
 import com.indexdata.reservoir.server.entity.OaiPmhStatus;
@@ -477,7 +478,7 @@ public class OaiPmhClientService {
     }
   }
 
-  Future<Boolean> ingestRecord(
+  Future<IngestOutcome> ingestRecord(
       Storage storage, OaiRecord<JsonObject> oaiRecord,
       SourceId sourceId, int sourceVersion, List<IngestMatcher> ingestMatches,
       IngestMetrics ingestMetrics, Harvest harvest) {
@@ -492,7 +493,7 @@ public class OaiPmhClientService {
         JsonObject payload = new JsonObject().put("marc", oaiRecord.getMetadata());
         globalRecord.put(GlobalRecordJson.PAYLOAD, payload);
       }
-      return storage.ingestGlobalRecord(vertx, sourceId, sourceVersion,
+      return storage.ingest().ingest(sourceId, sourceVersion,
           globalRecord, ingestMatches, ingestMetrics,
           connection -> guardRecord(storage, connection, harvest));
     } catch (Exception e) {
@@ -732,7 +733,7 @@ public class OaiPmhClientService {
     log.info("harvest loop id={} owner={} rt={} retries={}",
         harvest.id, harvest.owner, config.getString(RESUMPTION_TOKEN_LITERAL), retries);
     storage.db().withConnection(connection -> guardRecord(storage, connection, harvest))
-        .compose(_ -> storage.availableIngestMatchers(vertx))
+        .compose(_ -> storage.matchers().availableIngestMatchers())
         .compose(ingestMatches -> listRecordsRequest(config, harvest)
             .compose(res -> listRecordsResponse(storage, harvest, ingestMatches, res)))
         .compose(_ -> saveJob(storage, harvest, false))

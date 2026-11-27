@@ -157,7 +157,7 @@ public final class OaiService {
       SqlBuilder.SqlQuery query = storage.clusters().buildOaiListQuery(
           poolId, token, parsedFrom, parsedUntil);
       ResumptionToken resumptionToken = new ResumptionToken(poolId, until);
-      return storage.getTransformerOai(ctx.vertx())
+      return storage.matchers().getTransformerOai()
           .compose(transformer -> storage.db().pool().getConnection()
               .compose(conn ->
                   listRecordsResponse(ctx, transformer, storage, conn, query,
@@ -272,7 +272,7 @@ public final class OaiService {
     }
     UUID clusterId = decodeOaiIdentifier(identifier);
     Storage storage = storageFor(ctx);
-    return storage.getTransformerOai(ctx.vertx()).compose(transformer ->
+    return storage.matchers().getTransformerOai().compose(transformer ->
         storage.clusters().findMetaById(storage.db().client(), clusterId).compose(metaOpt -> {
           if (metaOpt.isEmpty()) {
             throw OaiException.idDoesNotExist(identifier);

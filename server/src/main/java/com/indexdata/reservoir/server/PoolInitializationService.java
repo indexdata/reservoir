@@ -7,7 +7,6 @@ import com.indexdata.reservoir.server.db.PoolInitJobRepository.CreatedJob;
 import com.indexdata.reservoir.server.db.PoolInitJobRepository.LockedJob;
 import com.indexdata.reservoir.server.entity.GlobalRecord;
 import com.indexdata.reservoir.server.entity.GlobalRecordJson;
-import com.indexdata.reservoir.server.entity.PoolConfig;
 import com.indexdata.reservoir.server.entity.PoolInitJobJson;
 import com.indexdata.reservoir.server.metrics.IngestMetrics;
 import com.indexdata.reservoir.server.metrics.IngestMetricsNop;
@@ -122,35 +121,68 @@ class PoolInitializationService {
         });
   }
 
+  /**
+   * Synchronously initialize a pool (populate clusters for all global records).
+   * @return number of records processed, or null if pool not found
+   */
+  static Future<Integer> initializePool(Storage storage, String id) {
+    ClusteringService clustering = storage.clustering(InitializationDiagnostics.create(
+        storage.getTenant(), id, UUID.randomUUID().toString()));
+    InitializationDiagnostics diagnostics = clustering.diagnostics();
+    return storage.db().withConnection(connection ->
+        storage.poolConfigs().findById(connection, id)
+            .compose(optConfig -> {
+              if (optConfig.isEmpty()) {
+                return Future.succeededFuture(null);
+              }
+              return storage.matchers().createIngestMatcher(optConfig.get())
+                  .compose(matcher -> clustering.initializeAll(connection, matcher));
+            })
+    ).andThen(result -> {
+      if (diagnostics != null) {
+        String status;
+        if (result.failed()) {
+          status = "failed";
+        } else {
+          status = result.result() == null ? "not_found" : "completed";
+        }
+        diagnostics.summary(status);
+      }
+    });
+  }
+
   private void startClaim(Vertx vertx, Storage storage, Claim claim) {
-    storage.initializationDiagnostics = InitializationDiagnostics.create(
-        storage.getTenant(), claim.poolId(), claim.jobId().toString());
+    ClusteringService clustering = storage.clustering(InitializationDiagnostics.create(
+        storage.getTenant(), claim.poolId(), claim.jobId().toString()));
     storage.poolConfigs().findById(storage.db().client(), claim.poolId())
         .compose(pool -> pool.isEmpty()
             ? Future.failedFuture("Pool " + claim.poolId() + " not found")
-            : storage.createIngestMatcher(pool.get(), vertx))
-        .onSuccess(matcher -> runBatch(vertx, storage, claim, matcher, new IngestMetricsNop()))
-        .onFailure(error -> failJob(storage, claim, error));
+            : storage.matchers().createIngestMatcher(pool.get()))
+        .onSuccess(matcher -> runBatch(vertx, storage, clustering, claim, matcher,
+            new IngestMetricsNop()))
+        .onFailure(error -> failJob(storage, clustering, claim, error));
   }
 
-  private void runBatch(Vertx vertx, Storage storage, Claim claim, IngestMatcher matcher,
-      IngestMetrics ingestMetrics) {
-    storage.initializationStage("batch", () -> processBatch(storage, claim, matcher, ingestMetrics))
+  private void runBatch(Vertx vertx, Storage storage, ClusteringService clustering, Claim claim,
+      IngestMatcher matcher, IngestMetrics ingestMetrics) {
+    clustering.stage("batch",
+            () -> processBatch(storage, clustering, claim, matcher, ingestMetrics))
         .onSuccess(result -> {
           if (result == BatchResult.MORE) {
-            vertx.runOnContext(_ -> runBatch(vertx, storage, claim, matcher, ingestMetrics));
-          } else if (storage.initializationDiagnostics != null) {
-            storage.initializationDiagnostics.summary("stopped");
+            vertx.runOnContext(_ ->
+                runBatch(vertx, storage, clustering, claim, matcher, ingestMetrics));
+          } else if (clustering.diagnostics() != null) {
+            clustering.diagnostics().summary("stopped");
           }
         })
-        .onFailure(error -> failJob(storage, claim, error));
+        .onFailure(error -> failJob(storage, clustering, claim, error));
   }
 
-  private Future<BatchResult> processBatch(Storage storage, Claim claim, IngestMatcher matcher,
-      IngestMetrics ingestMetrics) {
+  private Future<BatchResult> processBatch(Storage storage, ClusteringService clustering,
+      Claim claim, IngestMatcher matcher, IngestMetrics ingestMetrics) {
     PoolInitJobRepository jobs = storage.poolInitJobs();
     GlobalRecordRepository globalRecords = storage.globalRecords();
-    return storage.initializationTransaction(connection ->
+    return clustering.transaction(connection ->
         jobs.lockRunning(connection, claim.jobId())
             .compose(locked -> {
               if (locked.isEmpty()) {
@@ -160,15 +192,17 @@ class PoolInitializationService {
               if (!claim.token().equals(job.claimToken())) {
                 return Future.succeededFuture(BatchResult.STOP);
               }
-              return storage.initializationStage("fetch", () ->
+              return clustering.stage("fetch", () ->
                   globalRecords.selectBatchAfter(connection, job.checkpoint(), batchSize))
-                  .compose(records -> processRecords(storage, connection, claim, matcher,
-                      ingestMetrics, records));
+                  .compose(records -> processRecords(storage, clustering, connection, claim,
+                      matcher, ingestMetrics, records));
             }));
   }
 
-  private Future<BatchResult> processRecords(Storage storage, SqlConnection connection,
-      Claim claim, IngestMatcher matcher, IngestMetrics ingestMetrics, List<GlobalRecord> records) {
+  @java.lang.SuppressWarnings({"squid:S107"})  // too many arguments
+  private Future<BatchResult> processRecords(Storage storage, ClusteringService clustering,
+      SqlConnection connection, Claim claim, IngestMatcher matcher, IngestMetrics ingestMetrics,
+      List<GlobalRecord> records) {
     PoolInitJobRepository jobs = storage.poolInitJobs();
     if (records.isEmpty()) {
       return jobs.markCompleted(connection, claim).map(BatchResult.STOP);
@@ -177,7 +211,7 @@ class PoolInitializationService {
     for (GlobalRecord record : records) {
       future = future.compose(_ -> {
         JsonObject globalRecord = GlobalRecordJson.toJson(record);
-        return storage.initializeRecord(connection, matcher, ingestMetrics,
+        return clustering.initializeRecord(connection, matcher, ingestMetrics,
             record.id(), globalRecord);
       });
     }
@@ -187,9 +221,10 @@ class PoolInitializationService {
         .map(BatchResult.MORE);
   }
 
-  private void failJob(Storage storage, Claim claim, Throwable error) {
-    if (storage.initializationDiagnostics != null) {
-      storage.initializationDiagnostics.summary("failed");
+  private void failJob(Storage storage, ClusteringService clustering, Claim claim,
+      Throwable error) {
+    if (clustering.diagnostics() != null) {
+      clustering.diagnostics().summary("failed");
     }
     log.error("Pool initialization failed tenant={} pool={} job={}", storage.getTenant(),
         claim.poolId(), claim.jobId(), error);

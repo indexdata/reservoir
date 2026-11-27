@@ -1,15 +1,15 @@
 package com.indexdata.reservoir.server;
 
-import com.indexdata.reservoir.server.metrics.IngestMetrics;
+import com.indexdata.reservoir.server.entity.GlobalRecord;
 import io.vertx.core.Future;
 import io.vertx.core.http.HttpMethod;
-import io.vertx.core.json.JsonObject;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import io.vertx.sqlclient.SqlConnection;
 import io.vertx.sqlclient.Tuple;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -18,7 +18,7 @@ public class InitializationDiagnosticsDatabaseTest extends TestBase {
   @Test
   public void missingPoolRemainsNotFound(TestContext context) {
     Storage storage = new Storage(vertx, TENANT_1, HttpMethod.POST);
-    storage.initializePool(vertx, "missing-diagnostics-pool")
+    PoolInitializationService.initializePool(storage, "missing-diagnostics-pool")
         .onComplete(context.asyncAssertSuccess(context::assertNull));
   }
 
@@ -72,20 +72,18 @@ public class InitializationDiagnosticsDatabaseTest extends TestBase {
     RuntimeException failure = new RuntimeException("matcher failed");
     String writes = "initialization_writes_" + UUID.randomUUID().toString().replace("-", "");
     var diagnostics = new InitializationDiagnostics(TENANT_1, "pool", "job", 1, 1, 100);
-    Storage storage = new Storage(vertx, TENANT_1, HttpMethod.POST) {
-      @Override
-      Future<Void> initializeRecord(SqlConnection connection, IngestMatcher matcher,
-          IngestMetrics metrics, UUID globalId, JsonObject record) {
-        int count = processed.incrementAndGet();
-        return connection.query("INSERT INTO " + writes + " VALUES (1)").execute()
-            .compose(ignored -> {
-              if (count != failAt) {
-                return Future.succeededFuture();
-              }
-              return sqlFailure ? diagnostics.explain(connection,
-                  "SELECT nonexistent_column", Tuple.tuple(), 1) : Future.failedFuture(failure);
-            });
-      }
+    Storage storage = new Storage(vertx, TENANT_1, HttpMethod.POST);
+    ClusteringService clustering = storage.clustering(diagnostics);
+    Function<SqlConnection, Function<GlobalRecord, Future<Void>>> failing = connection -> rec -> {
+      int count = processed.incrementAndGet();
+      return connection.query("INSERT INTO " + writes + " VALUES (1)").execute()
+          .compose(ignored -> {
+            if (count != failAt) {
+              return Future.succeededFuture();
+            }
+            return sqlFailure ? diagnostics.explain(connection,
+                "SELECT nonexistent_column", Tuple.tuple(), 1) : Future.failedFuture(failure);
+          });
     };
     storage.db().pool().withConnection(connection -> connection.query(
         "CREATE TEMP TABLE " + writes + " (value integer)").execute()
@@ -94,7 +92,7 @@ public class InitializationDiagnosticsDatabaseTest extends TestBase {
             + " (id, local_id, source_id, payload)"
             + " SELECT gen_random_uuid(), n::text, 'diagnostics-test', '{}'::jsonb"
             + " FROM generate_series(1, 3) n").execute())
-        .compose(ignored -> storage.recalculateMatchKeyValueTable(connection, new IngestMatcher()))
+        .compose(ignored -> clustering.initializeAll(connection, failing.apply(connection)))
         .transform(result -> {
           context.assertTrue(result.failed(),
             "Initialization must fail, not return a record count");
