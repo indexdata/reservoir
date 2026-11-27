@@ -86,7 +86,7 @@ public class ClusteringCharacterizationTest extends TestBase {
 
   private void assign(UUID recordId, List<MatcherResult> results) throws Exception {
     await(storage.db().withTransaction(conn ->
-        storage.updateMatchKeyValues(conn, recordId, results, null)));
+        storage.clustering().assign(conn, recordId, results)));
     // datestamps have microsecond resolution; keep steps apart
     Thread.sleep(5);
   }

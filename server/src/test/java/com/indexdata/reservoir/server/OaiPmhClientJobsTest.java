@@ -11,6 +11,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.indexdata.reservoir.server.OaiPmhClientService.ClaimLostException;
 import com.indexdata.reservoir.server.OaiPmhClientService.Harvest;
+import com.indexdata.reservoir.server.entity.IngestOutcome;
 import com.indexdata.reservoir.server.entity.OaiPmhJobStatus;
 import com.indexdata.reservoir.server.metrics.IngestMetrics;
 import com.indexdata.reservoir.server.metrics.IngestMetricsNop;
@@ -27,7 +28,6 @@ import io.vertx.core.json.JsonObject;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import io.vertx.pgclient.PgException;
 import io.vertx.sqlclient.Row;
-import io.vertx.sqlclient.SqlConnection;
 import io.vertx.sqlclient.Tuple;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -39,7 +39,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
 import org.awaitility.Awaitility;
 import org.folio.okapi.common.XOkapiHeaders;
 import org.junit.After;
@@ -82,7 +81,7 @@ public class OaiPmhClientJobsTest extends TestBase {
     if (server != null) {
       await(server.close());
     }
-    await(storage.deleteGlobalRecord("record-1", new SourceId(id), 1));
+    await(storage.ingest().delete("record-1", new SourceId(id), 1));
   }
 
   private void createClient(String url) throws Exception {
@@ -108,10 +107,10 @@ public class OaiPmhClientJobsTest extends TestBase {
         + " WHERE id = $1").execute(Tuple.of(id)));
   }
 
-  private Future<Boolean> write(Harvest harvest, boolean delete) {
+  private Future<IngestOutcome> write(Harvest harvest, boolean delete) {
     JsonObject record = new JsonObject().put("localId", "record-1")
         .put("payload", new JsonObject()).put("delete", delete);
-    return storage.ingestGlobalRecord(vertx, new SourceId(id), 1, record,
+    return storage.ingest().ingest(new SourceId(id), 1, record,
         List.of(), new IngestMetricsNop(), conn -> service.guardRecord(storage, conn, harvest));
   }
 
@@ -147,7 +146,7 @@ public class OaiPmhClientJobsTest extends TestBase {
     assertEquals(Long.valueOf(7), replacement.job.totalRecords());
     assertEquals("checkpoint", replacement.config.getString("resumptionToken"));
     assertLost(write(original, false));
-    assertTrue(await(write(replacement, false)));
+    assertEquals(IngestOutcome.INSERTED, await(write(replacement, false)));
     assertLost(write(original, true));
     original.job = original.job.withStatus(OaiPmhJobStatus.IDLE);
     original.config.put("resumptionToken", "stale");
@@ -156,24 +155,19 @@ public class OaiPmhClientJobsTest extends TestBase {
     assertEquals("checkpoint", row().getJsonObject("config").getString("resumptionToken"));
   }
 
-  private Future<Boolean> writeWithMatchers(Storage target,
-      Function<SqlConnection, Future<Void>> guard) {
-    return target.ingestGlobalRecord(vertx, new SourceId(id), 1,
+  private Future<IngestOutcome> writeWithMatchers(IngestService target, IngestGuard guard) {
+    return target.ingest(new SourceId(id), 1,
         new JsonObject().put("localId", "record-1").put("payload", new JsonObject()),
         List.of(new IngestMatcher(), new IngestMatcher(), new IngestMatcher()),
         new IngestMetricsNop(), guard);
   }
 
-  private Storage failingWrites(AtomicInteger attempts, PgException error, boolean alwaysFail) {
-    return new Storage(vertx, TENANT_1, HttpMethod.POST) {
-      @Override
-      Future<Boolean> upsertGlobalRecord(SqlConnection connection, String localId,
-          SourceId source, int version, JsonObject payload, List<MatcherResult> matches,
-          IngestMetrics metrics) {
-        int attempt = attempts.incrementAndGet();
-        return alwaysFail || attempt == 1 ? Future.failedFuture(error) : Future.succeededFuture(true);
-      }
-    };
+  private IngestService failingWrites(AtomicInteger attempts, PgException error,
+      boolean alwaysFail) {
+    return storage.ingest().withWriter((connection, upsert, keys) -> {
+      int attempt = attempts.incrementAndGet();
+      return alwaysFail || attempt == 1 ? Future.failedFuture(error) : Future.succeededFuture(true);
+    });
   }
 
   @Test
@@ -182,7 +176,7 @@ public class OaiPmhClientJobsTest extends TestBase {
     Harvest harvest = await(service.claimJob(storage, id, false));
     await(service.stopJob(storage, id, false));
     AtomicInteger checks = new AtomicInteger();
-    assertLost(writeWithMatchers(storage, conn -> {
+    assertLost(writeWithMatchers(storage.ingest(), conn -> {
       checks.incrementAndGet();
       return service.guardRecord(storage, conn, harvest);
     }));
@@ -195,12 +189,12 @@ public class OaiPmhClientJobsTest extends TestBase {
       PgException error = new PgException("write failed", "ERROR", state, "test failure");
       AtomicInteger attempts = new AtomicInteger();
       AtomicInteger checks = new AtomicInteger();
-      Future<Boolean> result = writeWithMatchers(failingWrites(attempts, error, false), conn -> {
+      Future<IngestOutcome> result = writeWithMatchers(failingWrites(attempts, error, false), conn -> {
         checks.incrementAndGet();
         return Future.succeededFuture();
       });
       if ("23505".equals(state)) {
-        assertTrue(await(result));
+        assertEquals(IngestOutcome.INSERTED, await(result));
         assertEquals(2, attempts.get());
       } else {
         assertSame(error, assertThrows(ExecutionException.class, () -> await(result)).getCause());
@@ -214,7 +208,7 @@ public class OaiPmhClientJobsTest extends TestBase {
   public void uniqueViolationRetriesRemainBounded() {
     PgException error = new PgException("conflict", "ERROR", "23505", "test failure");
     AtomicInteger attempts = new AtomicInteger();
-    Future<Boolean> result = writeWithMatchers(failingWrites(attempts, error, true),
+    Future<IngestOutcome> result = writeWithMatchers(failingWrites(attempts, error, true),
         conn -> Future.succeededFuture());
     assertSame(error, assertThrows(ExecutionException.class, () -> await(result)).getCause());
     assertEquals(4, attempts.get()); // initial attempt plus one retry per matcher
@@ -296,7 +290,7 @@ public class OaiPmhClientJobsTest extends TestBase {
     Harvest harvest = await(service.claimJob(storage, id, false));
     Promise<Void> locked = Promise.promise();
     Promise<Void> release = Promise.promise();
-    Future<Boolean> record = storage.ingestGlobalRecord(vertx, new SourceId(id), 1,
+    Future<IngestOutcome> record = storage.ingest().ingest(new SourceId(id), 1,
         new JsonObject().put("localId", "record-1").put("payload", new JsonObject()),
         List.of(), new IngestMetricsNop(), conn -> service.guardRecord(storage, conn, harvest)
             .compose(ignored -> {
@@ -312,7 +306,7 @@ public class OaiPmhClientJobsTest extends TestBase {
               .execute()).iterator().next().getLong(0) > 0);
       assertFalse(stop.isComplete());
       release.complete();
-      assertTrue(await(record));
+      assertEquals(IngestOutcome.INSERTED, await(record));
       await(stop);
       assertLost(write(harvest, false));
       assertLost(write(harvest, true));
@@ -338,7 +332,7 @@ public class OaiPmhClientJobsTest extends TestBase {
     Harvest replacement = await(service.claimJob(storage, id, false));
     assertLost(write(original, false));
     assertFalse(await(service.saveJob(storage, original, true)));
-    assertTrue(await(write(replacement, false)));
+    assertEquals(IngestOutcome.INSERTED, await(write(replacement, false)));
     assertEquals("http://localhost:2/oai", row().getJsonObject("config").getString("url"));
   }
 
@@ -409,11 +403,11 @@ public class OaiPmhClientJobsTest extends TestBase {
   @Test
   public void ingestionFailureStopsParsingAndDrainsPendingWrites() throws Exception {
     await(service.httpClient.close());
-    Promise<Boolean> pending = Promise.promise();
+    Promise<IngestOutcome> pending = Promise.promise();
     AtomicInteger ingests = new AtomicInteger();
     service = new OaiPmhClientService(vertx) {
       @Override
-      Future<Boolean> ingestRecord(Storage storage, OaiRecord<JsonObject> record,
+      Future<IngestOutcome> ingestRecord(Storage storage, OaiRecord<JsonObject> record,
           SourceId source, int version, List<IngestMatcher> matchers,
           IngestMetrics metrics, Harvest harvest) {
         return ingests.incrementAndGet() == 1 ? pending.future() : Future.failedFuture("ingest failed");
@@ -424,7 +418,7 @@ public class OaiPmhClientJobsTest extends TestBase {
       await(service.startJob(vertx, storage, id, false));
       Awaitility.await().atMost(Duration.ofSeconds(3)).until(() -> ingests.get() == 2);
       assertEquals("running", row().getJsonObject("job").getString("status"));
-      pending.complete(true);
+      pending.complete(IngestOutcome.INSERTED);
       Awaitility.await().atMost(Duration.ofSeconds(3)).until(() ->
           "idle".equals(row().getJsonObject("job").getString("status")));
       assertTrue(row().getJsonObject("job").getString("error").contains("ingest failed"));
@@ -432,7 +426,7 @@ public class OaiPmhClientJobsTest extends TestBase {
       assertEquals(2, ingests.get());
       assertEquals(Long.valueOf(1), row().getJsonObject("job").getLong("totalRecords"));
     } finally {
-      pending.tryComplete(true);
+      pending.tryComplete(IngestOutcome.INSERTED);
     }
   }
 

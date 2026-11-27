@@ -2,6 +2,7 @@ package com.indexdata.reservoir.server;
 
 import com.indexdata.reservoir.module.impl.ModuleJsonPath;
 import com.indexdata.reservoir.server.entity.GlobalRecordJson;
+import com.indexdata.reservoir.server.entity.IngestOutcome;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.Promise;
@@ -63,21 +64,20 @@ public class IngestWriteStream implements WriteStream<JsonObject> {
             rec.put(GlobalRecordJson.SOURCE_ID, params.sourceId.toString());
             rec.put(GlobalRecordJson.SOURCE_VERSION, params.sourceVersion);
             if (ingestMatchers == null) {
-              future = storage.availableIngestMatchers(vertx)
+              future = storage.matchers().availableIngestMatchers()
                 .map(x -> {
                   ingestMatchers = x;
                   return null;
                 });
             }
             future = future
-                .compose(x -> storage
-                  .ingestGlobalRecord(
-                      vertx, params.sourceId, params.sourceVersion, rec, ingestMatchers,
+                .compose(x -> storage.ingest()
+                  .ingest(params.sourceId, params.sourceVersion, rec, ingestMatchers,
                       params.ingestMetrics)
-                  .onSuccess(r -> {
-                    if (r == null) {
+                  .onSuccess(outcome -> {
+                    if (outcome == IngestOutcome.DELETED) {
                       stats.incrementDeleted();
-                    } else if (r.booleanValue()) {
+                    } else if (outcome == IngestOutcome.INSERTED) {
                       stats.incrementInserted();
                     } else {
                       stats.incrementUpdated();
