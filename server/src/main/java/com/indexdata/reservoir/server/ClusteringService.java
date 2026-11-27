@@ -16,10 +16,15 @@ import io.vertx.sqlclient.RowSet;
 import io.vertx.sqlclient.SqlConnection;
 import io.vertx.sqlclient.Tuple;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,18 +60,46 @@ public class ClusteringService {
    * taken in the same order.
    */
   Future<Void> assign(SqlConnection conn, UUID globalId, List<MatcherResult> matcherResults) {
+    return assignEach(conn, globalId, matcherResults, true);
+  }
+
+  /**
+   * Assign a record to a cluster in one pool given its match keys. Takes the pool lock in shared
+   * mode; the lock statement is pipelined with the first clustering statement. Waits for both,
+   * so a failed lock does not return while the pipelined work is still running.
+   */
+  Future<Void> assign(SqlConnection conn, UUID globalId, MatcherResult matcherResult) {
+    Future<Void> lock = clusters.lockPool(conn, matcherResult.poolId, false, this::clusterQuery);
+    Future<Void> work = assignLocked(conn, globalId, matcherResult);
+    return Future.join(lock, work).mapEmpty();
+  }
+
+  /**
+   * Same as assign(conn, globalId, matcherResults) for a caller that already holds the shared
+   * locks of all pools in matcherResults in this transaction, e.g. taken by the record upsert
+   * with ClusterRepository.poolLockKeys.
+   */
+  Future<Void> assignWithPoolsLocked(SqlConnection conn, UUID globalId,
+      List<MatcherResult> matcherResults) {
+    return assignEach(conn, globalId, matcherResults, false);
+  }
+
+  private Future<Void> assignEach(SqlConnection conn, UUID globalId,
+      List<MatcherResult> matcherResults, boolean lock) {
     List<MatcherResult> sorted = new ArrayList<>(matcherResults);
     sorted.sort(Comparator.comparing((MatcherResult r) -> r.poolId,
         Comparator.nullsFirst(Comparator.naturalOrder())));
     Future<Void> future = Future.succeededFuture();
     for (MatcherResult matcherResult : sorted) {
-      future = future.compose(_ -> assign(conn, globalId, matcherResult));
+      future = future.compose(_ -> lock
+          ? assign(conn, globalId, matcherResult)
+          : assignLocked(conn, globalId, matcherResult));
     }
     return future;
   }
 
-  /** Assign a record to a cluster in one pool given its match keys. */
-  Future<Void> assign(SqlConnection conn, UUID globalId, MatcherResult matcherResult) {
+  private Future<Void> assignLocked(SqlConnection conn, UUID globalId,
+      MatcherResult matcherResult) {
     if (matcherResult.keys.isEmpty()) {
       return clusters.removeClusterRecord(
           conn, globalId, matcherResult.poolId, this::clusterQuery);
@@ -133,6 +166,208 @@ public class ClusteringService {
               conn, clusterId, matcherResult.poolId, newValues, this::clusterQuery);
         })
         .map(clustersFound);
+  }
+
+  /** Match keys of one record, for batch assignment. */
+  record RecordKeys(UUID recordId, Collection<String> keys) {
+  }
+
+  /**
+   * Take the pool lock in exclusive mode for a batch. Take it before reading the batch's records,
+   * so live ingest and deletes of the pool are either committed before the read or wait until
+   * the batch commits; the lock is held until the transaction ends.
+   */
+  Future<Void> lockPoolForBatch(SqlConnection conn, String poolId) {
+    return clusters.lockPool(conn, poolId, true, this::clusterQuery);
+  }
+
+  /**
+   * Assign many records of one pool with a fixed number of statements. The caller must hold the
+   * pool lock from lockPoolForBatch, taken before the records were read. The result equals
+   * assigning the records one by one in list order (same grouping of records into clusters and
+   * same match values per cluster; cluster ids are arbitrary in both).
+   * One difference: a cluster that is created and merged away within the same batch never gets
+   * a {@code cluster_meta} row, where one-by-one assignment leaves a deleted (empty) cluster.
+   *
+   * @param records records with distinct ids
+   */
+  Future<Void> assignBatch(SqlConnection conn, String poolId, List<RecordKeys> records) {
+    List<UUID> removed = new ArrayList<>();
+    List<UUID> recordIds = new ArrayList<>();
+    List<UUID> recordClusters = new ArrayList<>();
+    List<UUID> newClusters = new ArrayList<>();
+    List<RecordKeys> matched = new ArrayList<>();
+    Set<String> distinctKeys = new LinkedHashSet<>();
+    for (RecordKeys rec : records) {
+      if (rec.keys().isEmpty()) {
+        removed.add(rec.recordId());
+      } else if (rec.keys().contains("")) {
+        // same as one-by-one: an empty key makes a singleton cluster without match values
+        UUID clusterId = UUID.randomUUID();
+        newClusters.add(clusterId);
+        recordIds.add(rec.recordId());
+        recordClusters.add(clusterId);
+      } else {
+        matched.add(rec);
+        distinctKeys.addAll(rec.keys());
+      }
+    }
+    return clusters.removeClusterRecords(conn, poolId, removed, this::clusterQuery)
+        .compose(_ -> lookup(conn, poolId, distinctKeys))
+        .compose(existing -> {
+          BatchPlan plan = new BatchPlan(existing);
+          for (RecordKeys rec : matched) {
+            recordIds.add(rec.recordId());
+            recordClusters.add(plan.add(rec.keys()));
+          }
+          plan.resolve(recordClusters);
+          newClusters.addAll(plan.newRoots());
+          List<UUID> mergeSources = new ArrayList<>();
+          List<UUID> mergeTargets = new ArrayList<>();
+          plan.merges(mergeSources, mergeTargets);
+          List<UUID> valueClusters = new ArrayList<>();
+          List<String> values = new ArrayList<>();
+          plan.newValues(valueClusters, values);
+          if (diagnostics != null) {
+            diagnostics.clusters(plan.existingClusters().size());
+          }
+          return clusters.createMetaEntries(conn, poolId, newClusters, this::clusterQuery)
+              .compose(_ -> clusters.updateMetaEntries(
+                  conn, plan.existingClusters(), this::clusterQuery))
+              .compose(_ -> clusters.mergeClusterPairs(
+                  conn, mergeSources, mergeTargets, this::clusterQuery))
+              .compose(_ -> clusters.addValues(
+                  conn, poolId, valueClusters, values, this::clusterQuery))
+              .compose(_ -> clusters.upsertClusterRecords(
+                  conn, poolId, recordIds, recordClusters, this::clusterQuery));
+        });
+  }
+
+  private Future<Map<String, UUID>> lookup(SqlConnection conn, String poolId,
+      Collection<String> keys) {
+    Map<String, UUID> existing = new HashMap<>();
+    if (keys.isEmpty()) {
+      return Future.succeededFuture(existing);
+    }
+    SqlBuilder.SqlQuery lookup = clusters.buildBatchValueLookupQuery(poolId, keys);
+    Future<Void> explanation = diagnostics == null ? Future.succeededFuture()
+        : diagnostics.explain(conn, lookup.sql(), lookup.params(), keys.size());
+    return explanation
+        .compose(_ -> clusterQuery(conn, "lookup.batch", lookup.sql(), lookup.params()))
+        .map(rows -> {
+          rows.forEach(row -> existing.put(row.getString("match_value"),
+              row.getUUID("cluster_id")));
+          return existing;
+        });
+  }
+
+  /**
+   * Cluster assignment of one batch, computed in memory with union-find over cluster ids.
+   * Existing clusters are preferred as merge targets, so new clusters never absorb old ones.
+   */
+  static final class BatchPlan {
+    private final Map<UUID, UUID> parent = new HashMap<>();
+    private final Set<UUID> existing;
+    private final Map<String, UUID> keyCluster;
+    private final Map<String, UUID> newValues = new LinkedHashMap<>();
+    private final List<UUID> created = new ArrayList<>();
+
+    BatchPlan(Map<String, UUID> existingKeys) {
+      this.keyCluster = new HashMap<>(existingKeys);
+      this.existing = new LinkedHashSet<>(existingKeys.values());
+    }
+
+    /** Add one record's keys (in processing order); returns its cluster before resolve. */
+    UUID add(Collection<String> keys) {
+      UUID target = null;
+      for (String key : keys) {
+        UUID found = keyCluster.get(key);
+        if (found != null) {
+          target = target == null ? find(found) : union(target, found);
+        }
+      }
+      if (target == null) {
+        target = UUID.randomUUID();
+        created.add(target);
+      }
+      for (String key : keys) {
+        if (!keyCluster.containsKey(key)) {
+          keyCluster.put(key, target);
+          newValues.put(key, target);
+        }
+      }
+      return target;
+    }
+
+    UUID find(UUID id) {
+      UUID root = id;
+      UUID next;
+      while ((next = parent.get(root)) != null) {
+        root = next;
+      }
+      UUID cur = id;
+      while (!cur.equals(root)) {
+        UUID up = parent.get(cur);
+        parent.put(cur, root);
+        cur = up;
+      }
+      return root;
+    }
+
+    UUID union(UUID a, UUID b) {
+      UUID ra = find(a);
+      UUID rb = find(b);
+      if (ra.equals(rb)) {
+        return ra;
+      }
+      if (existing.contains(rb) && !existing.contains(ra)) {
+        UUID t = ra;
+        ra = rb;
+        rb = t;
+      }
+      parent.put(rb, ra);
+      return ra;
+    }
+
+    /** Replace each cluster in the list by its final (root) cluster. */
+    void resolve(List<UUID> clusterIds) {
+      clusterIds.replaceAll(this::find);
+    }
+
+    /** Existing clusters found by any key of the batch; all get their datestamp bumped. */
+    Set<UUID> existingClusters() {
+      return existing;
+    }
+
+    /** New clusters that survive the batch (need a cluster_meta row). */
+    List<UUID> newRoots() {
+      List<UUID> roots = new ArrayList<>();
+      for (UUID id : created) {
+        if (find(id).equals(id)) {
+          roots.add(id);
+        }
+      }
+      return roots;
+    }
+
+    /** Existing clusters merged into another existing cluster. */
+    void merges(List<UUID> sources, List<UUID> targets) {
+      for (UUID id : existing) {
+        UUID root = find(id);
+        if (!root.equals(id)) {
+          sources.add(id);
+          targets.add(root);
+        }
+      }
+    }
+
+    /** Keys not yet in the database, with their final cluster. */
+    void newValues(List<UUID> clusterIds, List<String> values) {
+      newValues.forEach((key, cluster) -> {
+        clusterIds.add(find(cluster));
+        values.add(key);
+      });
+    }
   }
 
   /** Run the pool matcher for one record and assign it, with diagnostics. */

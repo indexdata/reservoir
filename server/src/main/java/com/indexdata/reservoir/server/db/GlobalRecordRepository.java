@@ -43,16 +43,33 @@ public final class GlobalRecordRepository {
 
   /** Insert or update a global record by natural key, returning its UUID. */
   public Future<UUID> upsert(SqlClient client, UUID candidateId, String localId,
-      SourceId sourceId, int sourceVersion, JsonObject payload) {
-    String sql = """
+      SourceId sourceId, int sourceVersion, JsonObject payload, List<String> sharedLockKeys) {
+    // Taking the shared advisory locks here saves a separate lock statement per record. Keys
+    // are locked in list order, in a CTE that runs before the row is inserted or updated, so a
+    // transaction waiting for a pool lock does not hold the record's row lock yet (all paths
+    // take advisory locks before row locks).
+    String sql = sharedLockKeys.isEmpty() ? """
         INSERT INTO %s (id, local_id, source_id, source_version, payload)
         VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (local_id, source_id, source_version) DO UPDATE
         SET payload = $5
         RETURNING id
+        """.formatted(table()) : """
+        WITH locks AS MATERIALIZED (
+          SELECT count(pg_advisory_xact_lock_shared(hashtextextended(k, 0)))
+          FROM unnest($6::text[]) AS k)
+        INSERT INTO %s (id, local_id, source_id, source_version, payload)
+        SELECT $1::uuid, $2::text, $3::text, $4::integer, $5::jsonb FROM locks
+        ON CONFLICT (local_id, source_id, source_version) DO UPDATE
+        SET payload = EXCLUDED.payload
+        RETURNING id
         """.formatted(table());
+    Tuple tuple = Tuple.of(candidateId, localId, sourceId.toString(), sourceVersion, payload);
+    if (!sharedLockKeys.isEmpty()) {
+      tuple.addArrayOfString(sharedLockKeys.toArray(String[]::new));
+    }
     return client.preparedQuery(sql)
-        .execute(Tuple.of(candidateId, localId, sourceId.toString(), sourceVersion, payload))
+        .execute(tuple)
         .map(rows -> rows.iterator().next().getUUID("id"));
   }
 
@@ -87,6 +104,29 @@ public final class GlobalRecordRepository {
 
   public SqlBuilder.SqlQuery selectAllQuery() {
     return new SqlBuilder.SqlQuery("SELECT " + COLUMNS + " FROM " + table(), Tuple.tuple());
+  }
+
+  /**
+   * Lock a global record by its natural key for a delete. Take it before touching cluster
+   * metadata, in the same order as ingest (global record row before cluster_meta rows).
+   */
+  public Future<Void> lockForDeleteByKey(SqlClient client, String localId, SourceId sourceId,
+      int sourceVersion) {
+    String sql = "SELECT id FROM " + table()
+        + " WHERE local_id = $1 AND source_id = $2 AND source_version = $3 FOR UPDATE";
+    return client.preparedQuery(sql)
+        .execute(Tuple.of(localId, sourceId.toString(), sourceVersion))
+        .mapEmpty();
+  }
+
+  /**
+   * Lock the global records matching an optional SQL WHERE clause for a delete, in id order.
+   * Take it before touching cluster metadata, in the same order as ingest.
+   */
+  public Future<Void> lockForDeleteWhere(SqlClient client, String sqlWhere) {
+    String sql = "SELECT id FROM " + table()
+        + (sqlWhere == null ? "" : " WHERE " + sqlWhere) + " ORDER BY id FOR UPDATE";
+    return client.query(sql).execute().mapEmpty();
   }
 
   /** Delete a single global record by its natural key. */

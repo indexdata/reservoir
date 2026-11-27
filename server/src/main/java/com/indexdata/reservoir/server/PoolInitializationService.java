@@ -1,5 +1,6 @@
 package com.indexdata.reservoir.server;
 
+import com.indexdata.reservoir.server.ClusteringService.RecordKeys;
 import com.indexdata.reservoir.server.db.GlobalRecordRepository;
 import com.indexdata.reservoir.server.db.PoolInitJobRepository;
 import com.indexdata.reservoir.server.db.PoolInitJobRepository.Claim;
@@ -16,6 +17,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.RoutingContext;
 import io.vertx.sqlclient.SqlConnection;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.apache.logging.log4j.LogManager;
@@ -25,9 +27,19 @@ import org.folio.okapi.common.HttpResponse;
 /** Asynchronous, resumable pool initialization jobs. */
 class PoolInitializationService {
   private static final Logger log = LogManager.getLogger(PoolInitializationService.class);
+  static final int DEFAULT_BATCH_SIZE = 500;
 
-  // could be configurable. So far, increasing this value does not seem to improve performance
-  static int batchSize = 50;
+  /** Records per batch transaction; RESERVOIR_INIT_BATCH_SIZE overrides the default. */
+  static int batchSize = batchSize(System.getenv("RESERVOIR_INIT_BATCH_SIZE"));
+
+  static int batchSize(String value) {
+    try {
+      return value == null ? DEFAULT_BATCH_SIZE : Math.max(1, Integer.parseInt(value.trim()));
+    } catch (NumberFormatException e) {
+      log.warn("Invalid RESERVOIR_INIT_BATCH_SIZE {}", value);
+      return DEFAULT_BATCH_SIZE;
+    }
+  }
 
   private enum BatchResult {
     MORE,
@@ -181,7 +193,6 @@ class PoolInitializationService {
   private Future<BatchResult> processBatch(Storage storage, ClusteringService clustering,
       Claim claim, IngestMatcher matcher, IngestMetrics ingestMetrics) {
     PoolInitJobRepository jobs = storage.poolInitJobs();
-    GlobalRecordRepository globalRecords = storage.globalRecords();
     return clustering.transaction(connection ->
         jobs.lockRunning(connection, claim.jobId())
             .compose(locked -> {
@@ -192,33 +203,66 @@ class PoolInitializationService {
               if (!claim.token().equals(job.claimToken())) {
                 return Future.succeededFuture(BatchResult.STOP);
               }
-              return clustering.stage("fetch", () ->
-                  globalRecords.selectBatchAfter(connection, job.checkpoint(), batchSize))
-                  .compose(records -> processRecords(storage, clustering, connection, claim,
-                      matcher, ingestMetrics, records));
+              return initializeBatch(connection, storage.globalRecords(), clustering, matcher,
+                  ingestMetrics, job.checkpoint())
+                  .compose(records -> records.isEmpty()
+                      ? jobs.markCompleted(connection, claim).map(BatchResult.STOP)
+                      : jobs.advanceCheckpoint(connection, claim, records.getLast().id(),
+                          records.size()).map(BatchResult.MORE));
             }));
   }
 
-  @java.lang.SuppressWarnings({"squid:S107"})  // too many arguments
-  private Future<BatchResult> processRecords(Storage storage, ClusteringService clustering,
-      SqlConnection connection, Claim claim, IngestMatcher matcher, IngestMetrics ingestMetrics,
+  /**
+   * Initialize the next batch of records after the checkpoint in the caller's transaction. The
+   * pool lock is taken before the records are read, so the batch neither works on payloads that
+   * live ingest has changed since nor assigns records that a delete has removed since.
+   *
+   * @return the batch's records; empty when there are no more
+   */
+  static Future<List<GlobalRecord>> initializeBatch(SqlConnection connection,
+      GlobalRecordRepository globalRecords, ClusteringService clustering, IngestMatcher matcher,
+      IngestMetrics ingestMetrics, UUID checkpoint) {
+    return clustering.lockPoolForBatch(connection, matcher.poolId)
+        .compose(_ -> clustering.stage("fetch", () ->
+            globalRecords.selectBatchAfter(connection, checkpoint, batchSize)))
+        .compose(records -> records.isEmpty() ? Future.succeededFuture(records)
+            : assignRecords(clustering, connection, matcher, ingestMetrics, records)
+                .map(records));
+  }
+
+  private static Future<Void> assignRecords(ClusteringService clustering,
+      SqlConnection connection, IngestMatcher matcher, IngestMetrics ingestMetrics,
       List<GlobalRecord> records) {
-    PoolInitJobRepository jobs = storage.poolInitJobs();
-    if (records.isEmpty()) {
-      return jobs.markCompleted(connection, claim).map(BatchResult.STOP);
-    }
+    // Run the matchers first (no cluster writes yet), then assign the whole batch at once.
+    List<RecordKeys> keys = new ArrayList<>(records.size());
     Future<Void> future = Future.succeededFuture();
     for (GlobalRecord record : records) {
       future = future.compose(_ -> {
         JsonObject globalRecord = GlobalRecordJson.toJson(record);
-        return clustering.initializeRecord(connection, matcher, ingestMetrics,
-            record.id(), globalRecord);
+        return clustering.stage("matcher",
+                () -> MatcherRegistry.runMatcher(matcher, ingestMetrics, globalRecord))
+            .map(result -> {
+              if (clustering.diagnostics() != null) {
+                clustering.diagnostics().keys(result.keys.size());
+              }
+              keys.add(new RecordKeys(record.id(), result.keys));
+              return null;
+            });
       });
     }
-    UUID checkpoint = records.getLast().id();
-    return future.compose(_ ->
-            jobs.advanceCheckpoint(connection, claim, checkpoint, records.size()))
-        .map(BatchResult.MORE);
+    return future
+        .compose(_ -> clustering.stage("assign",
+            () -> clustering.assignBatch(connection, matcher.poolId, keys)))
+        .andThen(result -> {
+          if (clustering.diagnostics() != null) {
+            // on a matcher failure, count the records up to the failing one, not the whole batch
+            int done = result.succeeded() ? records.size()
+                : Math.min(keys.size() + 1, records.size());
+            for (int i = 0; i < done; i++) {
+              clustering.diagnostics().recordDone(result.succeeded());
+            }
+          }
+        });
   }
 
   private void failJob(Storage storage, ClusteringService clustering, Claim claim,
