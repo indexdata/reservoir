@@ -121,12 +121,20 @@ public final class GlobalRecordRepository {
 
   /**
    * Lock the global records matching an optional SQL WHERE clause for a delete, in id order.
-   * Take it before touching cluster metadata, in the same order as ingest.
+   * Take it before touching cluster metadata, in the same order as ingest. The delete must then
+   * work on the returned ids only: evaluating the WHERE clause again could include records
+   * committed after this lock was taken, which it does not hold.
+   *
+   * @return ids of the locked records
    */
-  public Future<Void> lockForDeleteWhere(SqlClient client, String sqlWhere) {
+  public Future<List<UUID>> lockForDeleteWhere(SqlClient client, String sqlWhere) {
     String sql = "SELECT id FROM " + table()
         + (sqlWhere == null ? "" : " WHERE " + sqlWhere) + " ORDER BY id FOR UPDATE";
-    return client.query(sql).execute().mapEmpty();
+    return client.query(sql).execute().map(rows -> {
+      List<UUID> ids = new ArrayList<>(rows.rowCount());
+      rows.forEach(row -> ids.add(row.getUUID(0)));
+      return ids;
+    });
   }
 
   /** Delete a single global record by its natural key. */
@@ -139,11 +147,10 @@ public final class GlobalRecordRepository {
         .mapEmpty();
   }
 
-  /** Delete global records matching an optional SQL WHERE clause. */
-  public Future<Void> deleteByWhere(SqlClient client, String sqlWhere) {
-    String sql = sqlWhere == null
-        ? "DELETE FROM " + table()
-        : "DELETE FROM " + table() + " WHERE " + sqlWhere;
-    return client.query(sql).execute().mapEmpty();
+  /** Delete global records by id. */
+  public Future<Void> deleteByIds(SqlClient client, List<UUID> ids) {
+    return client.preparedQuery("DELETE FROM " + table() + " WHERE id = ANY($1)")
+        .execute(Tuple.tuple().addArrayOfUUID(ids.toArray(UUID[]::new)))
+        .mapEmpty();
   }
 }

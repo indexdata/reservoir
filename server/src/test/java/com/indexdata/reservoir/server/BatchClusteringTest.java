@@ -537,6 +537,75 @@ public class BatchClusteringTest extends TestBase {
         storage.ingest().delete("r", new SourceId(source), 1));
   }
 
+  /**
+   * A record that starts matching a CQL delete after the delete locked its records must not be
+   * touched or deleted by it: the delete does not hold its row lock, and an update holding it
+   * may be waiting for a cluster the delete has touched.
+   */
+  @Test
+  public void deleteByCqlSkipsRecordThatMatchesAfterItsLock() throws Exception {
+    UUID first = record("first", "A");
+    UUID late = record("late", "B");
+    assignBatch(List.of(rec(first, "a"), rec(late, "b")));
+    UUID lateCluster = clusterOf(late);
+    // late does not match the query yet
+    String globalRecords = storage.db().tables().globalRecords();
+    await(storage.db().pool().preparedQuery("UPDATE " + globalRecords
+            + " SET source_id = $1 WHERE id = $2")
+        .execute(Tuple.of(source + "-LATE", late)));
+    ParsedCql cql = ParsedCql.parseWithSourceVersionNegation(
+        ReservoirService.createDefinitionGlobalRecords(), "sourceId = " + source);
+    // hold first's row lock so that the delete's lock statement waits
+    Promise<Void> holdFirst = Promise.promise();
+    Promise<Void> firstLocked = Promise.promise();
+    Future<Void> blocker = storage.db().withTransaction(conn -> conn.preparedQuery(
+            "SELECT id FROM " + globalRecords + " WHERE id = $1 FOR UPDATE")
+        .execute(Tuple.of(first))
+        .onSuccess(_ -> firstLocked.complete())
+        .compose(_ -> holdFirst.future()));
+    await(firstLocked.future());
+    Promise<Void> holdUpdate = Promise.promise();
+    Future<Void> deleted;
+    Future<Void> update;
+    try {
+      deleted = storage.ingest().deleteByCql(cql);
+      Thread.sleep(300);
+      assertFalse(deleted.isComplete());
+      // late starts matching while the delete's lock statement waits ...
+      await(storage.db().pool().preparedQuery("UPDATE " + globalRecords
+              + " SET source_id = $1 WHERE id = $2")
+          .execute(Tuple.of(source, late)));
+      // ... and an update of it holds its row lock, then touches its cluster
+      Promise<Void> lateLocked = Promise.promise();
+      update = storage.db().withTransaction(conn -> conn.preparedQuery("UPDATE "
+              + globalRecords + " SET payload = $1 WHERE id = $2")
+          .execute(Tuple.of(new JsonObject().put("key", "C"), late))
+          .onSuccess(_ -> lateLocked.complete())
+          .compose(_ -> holdUpdate.future())
+          .compose(_ -> conn.preparedQuery("UPDATE " + storage.db().tables().clusterMeta()
+              + " SET datestamp = $1 WHERE cluster_id = $2")
+              .execute(Tuple.of(LocalDateTime.now(), lateCluster)))
+          .mapEmpty());
+      await(lateLocked.future());
+    } finally {
+      holdFirst.complete();
+    }
+    await(blocker);
+    try {
+      Thread.sleep(300);
+    } finally {
+      holdUpdate.complete();
+    }
+    await(update);
+    await(deleted);
+    long left = await(storage.db().pool().preparedQuery("SELECT count(*) FROM "
+            + globalRecords + " WHERE id = ANY($1)")
+        .execute(Tuple.tuple().addArrayOfUUID(new UUID[] {first, late})))
+        .iterator().next().getLong(0);
+    assertEquals(1L, left);
+    assertEquals(lateCluster, clusterOf(late));
+  }
+
   @Test
   public void deleteByCqlDuringUpdateDoesNotDeadlock() throws Exception {
     ParsedCql cql = ParsedCql.parseWithSourceVersionNegation(
