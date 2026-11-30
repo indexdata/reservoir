@@ -160,17 +160,18 @@ public class IngestService {
 
   /**
    * Delete global records matching a parsed CQL query and update cluster datestamps, in one
-   * transaction with the same lock order as single deletes.
+   * transaction with the same lock order as single deletes. The datestamp update and the delete
+   * use the ids locked first, so they never reach a record this transaction has not locked.
    */
   public Future<Void> deleteByCql(ParsedCql cql) {
     return db.withTransaction(conn -> clusters.lockAllPoolsShared(conn)
         .compose(_ -> globalRecords.lockForDeleteWhere(conn, cql.where()))
-        .compose(_ -> clusters.touchForDeletedRecordsWhere(
-            conn, cql.where(), cql.negatedSourceVersionWhere()))
-        .compose(updated -> {
-          log.info("Number of meta records updated = {}", updated);
-          return globalRecords.deleteByWhere(conn, cql.where());
-        }));
+        .compose(ids -> ids.isEmpty() ? Future.succeededFuture()
+            : clusters.touchForDeletedRecords(conn, ids, cql.negatedSourceVersionWhere())
+                .compose(updated -> {
+                  log.info("Number of meta records updated = {}", updated);
+                  return globalRecords.deleteByIds(conn, ids);
+                })));
   }
 
   /** Update/insert a set of global records from a JSON read stream. */

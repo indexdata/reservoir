@@ -351,27 +351,28 @@ public final class ClusterRepository {
         .mapEmpty();
   }
 
-  /** Bump cluster datestamps affected by bulk-deleting global records matching a WHERE clause. */
-  public Future<Integer> touchForDeletedRecordsWhere(SqlClient client, String sqlWhere,
+  /**
+   * Bump cluster datestamps affected by bulk-deleting the given global records. With
+   * negatedSourceVersionWhere, clusters that keep a record matching it are not bumped.
+   */
+  public Future<Integer> touchForDeletedRecords(SqlClient client, List<UUID> recordIds,
       String negatedSourceVersionWhere) {
     StringBuilder sql = new StringBuilder("""
         UPDATE %s AS m
         SET datestamp = $1
-        FROM %s, %s AS r
-        WHERE m.cluster_id = r.cluster_id AND r.record_id = id""".formatted(
-            tables().clusterMeta(), tables().globalRecords(), tables().clusterRecords()));
-    if (sqlWhere != null) {
-      sql.append(" AND ").append(sqlWhere);
-      if (negatedSourceVersionWhere != null) {
-        sql.append(" AND NOT EXISTS (SELECT 1 FROM ")
-            .append(tables().globalRecords()).append(", ")
-            .append(tables().clusterRecords()).append(" AS r")
-            .append(" WHERE m.cluster_id = r.cluster_id AND r.record_id = id")
-            .append(" AND ").append(negatedSourceVersionWhere).append(')');
-      }
+        FROM %s AS r
+        WHERE m.cluster_id = r.cluster_id AND r.record_id = ANY($2)""".formatted(
+            tables().clusterMeta(), tables().clusterRecords()));
+    if (negatedSourceVersionWhere != null) {
+      sql.append(" AND NOT EXISTS (SELECT 1 FROM ")
+          .append(tables().globalRecords()).append(", ")
+          .append(tables().clusterRecords()).append(" AS r")
+          .append(" WHERE m.cluster_id = r.cluster_id AND r.record_id = id")
+          .append(" AND ").append(negatedSourceVersionWhere).append(')');
     }
     return client.preparedQuery(sql.toString())
-        .execute(Tuple.of(LocalDateTime.now(ZoneOffset.UTC)))
+        .execute(Tuple.tuple().addLocalDateTime(LocalDateTime.now(ZoneOffset.UTC))
+            .addArrayOfUUID(recordIds.toArray(UUID[]::new)))
         .map(RowSet::rowCount);
   }
 
