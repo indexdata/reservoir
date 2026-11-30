@@ -142,15 +142,15 @@ public record OaiPmhStatus(
   }
 
   /** Update ingest counters after an insert (true), update (false), or delete (null). */
-  public OaiPmhStatus recordingIngest(Boolean inserted) {
+  public OaiPmhStatus recordingIngest(IngestOutcome outcome) {
     long nextTotal = (totalRecords != null ? totalRecords : 0L) + 1L;
     long nextLastTotal = (lastTotalRecords != null ? lastTotalRecords : 0L) + 1L;
     long nextDeleted = totalDeleted != null ? totalDeleted : 0L;
     long nextInserted = totalInserted != null ? totalInserted : 0L;
     long nextUpdated = totalUpdated != null ? totalUpdated : 0L;
-    if (inserted == null) {
+    if (outcome == IngestOutcome.DELETED) {
       nextDeleted++;
-    } else if (inserted) {
+    } else if (outcome == IngestOutcome.INSERTED) {
       nextInserted++;
     } else {
       nextUpdated++;

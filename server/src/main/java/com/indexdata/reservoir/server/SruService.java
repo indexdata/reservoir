@@ -1,6 +1,7 @@
 package com.indexdata.reservoir.server;
 
 import com.indexdata.reservoir.module.ModuleInvocation;
+import com.indexdata.reservoir.server.db.Tables;
 import com.indexdata.reservoir.server.entity.ClusterMeta;
 import com.indexdata.reservoir.server.entity.PoolConfig;
 import io.vertx.core.Future;
@@ -40,7 +41,7 @@ public class SruService {
 
   private static Future<Void> getRecords(RoutingContext ctx, Storage storage,
       SruSqlQuery sruSqlQuery, int startRecord, int maximumRecords) {
-    return storage.getTransformerOai(ctx.vertx()).compose(transformer ->
+    return storage.matchers().getTransformerOai().compose(transformer ->
         storage.db().withConnection(conn ->
             storage.clusters().findMetaPageBySruWhere(
                     conn, sruSqlQuery.whereClause(), sruSqlQuery.joinClusterValues(),
@@ -94,7 +95,7 @@ public class SruService {
   static Future<Void> addMatchValueField(PgCqlDefinition definition, Storage storage,
       RoutingContext ctx, ModuleInvocation invocation, String key, PoolConfig poolConfig,
       AtomicBoolean usesClusterValues) {
-    return storage.getTransformer(ctx.vertx(), invocation)
+    return storage.matchers().getTransformer(invocation)
         .map(module -> {
           PgCqlFieldType field = new PgCqlFieldText()
               .withExact()
@@ -112,7 +113,7 @@ public class SruService {
             return terms.iterator().next();
           }, sql -> {
             usesClusterValues.set(true);
-            return "(" + sql + " AND " + Storage.CLUSTER_VALUES_TABLE
+            return "(" + sql + " AND " + Tables.CLUSTER_VALUES
                 + ".match_key_config_id = '" + poolConfig.id() + "')";
           }));
           return null;
@@ -121,7 +122,7 @@ public class SruService {
 
   static Future<PgCqlDefinition> createDefinition(RoutingContext ctx, Storage storage,
       AtomicBoolean usesClusterValues) {
-    return storage.getAvailablePoolConfigs()
+    return storage.poolConfigs().findAll(storage.db().client())
         .compose(poolConfigs -> {
           PgCqlDefinition definition = PgCqlDefinition.create();
           definition.addField(CqlFields.CQL_ALL_RECORDS.getCqlName(),
@@ -129,7 +130,7 @@ public class SruService {
           // id instead of clusterId in CqlFields.CLUSTER_ID
           definition.addField("rec.id",
               new PgCqlFieldUuid().withColumn(
-                  Storage.CLUSTER_META_TABLE + "." + CqlFields.CLUSTER_ID.getSqlName()));
+                  Tables.CLUSTER_META + "." + CqlFields.CLUSTER_ID.getSqlName()));
           Future<Void> future = Future.succeededFuture();
           for (PoolConfig poolConfig : poolConfigs) {
             Map<String, ModuleInvocation> cql = poolConfig.cql();

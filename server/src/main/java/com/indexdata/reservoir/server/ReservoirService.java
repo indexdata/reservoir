@@ -92,7 +92,7 @@ public class ReservoirService implements RouterCreator, TenantInitHooks {
       Storage storage = storageFor(ctx);
       HttpServerRequest request = ctx.request();
       request.pause();
-      return storage.updateGlobalRecords(ctx.vertx(), new LargeJsonReadStream(request))
+      return storage.ingest().updateGlobalRecords(new LargeJsonReadStream(request))
           .compose(_ -> {
             JsonArray ar = new JsonArray();
             return HttpResponse.responseJson(ctx, 200).end(ar.encode());
@@ -166,7 +166,7 @@ public class ReservoirService implements RouterCreator, TenantInitHooks {
       }
       ParsedCql parsed = ParsedCql.parseWithSourceVersionNegation(definition, query);
       Storage storage = storageFor(ctx);
-      return storage.deleteGlobalRecords(parsed)
+      return storage.ingest().deleteByCql(parsed)
           .compose(_ -> ctx.response().setStatusCode(204).end());
     } catch (PgCqlException e) {
       throw badRequest(e);
@@ -359,7 +359,8 @@ public class ReservoirService implements RouterCreator, TenantInitHooks {
     RequestParameter requestParameter = validatedRequest.getPathParameters().get("clusterId");
     String clusterId = requestParameter.getString();
     Storage storage = storageFor(ctx);
-    return storage.getClusterById(UUID.fromString(clusterId))
+    return storage.db().withConnection(conn ->
+        storage.clusters().findById(conn, UUID.fromString(clusterId)))
         .compose(res -> {
           if (res.isEmpty()) {
             HttpResponse.responseError(ctx, 404, clusterId);
@@ -494,7 +495,7 @@ public class ReservoirService implements RouterCreator, TenantInitHooks {
   Future<Void> initializePool(RoutingContext ctx) {
     String id = Util.getPathParameter(ctx, "id");
     Storage storage = storageFor(ctx);
-    return storage.initializePool(ctx.vertx(), id)
+    return PoolInitializationService.initializePool(storage, id)
         .compose(totalRecords -> {
           if (totalRecords == null) {
             return poolNotFound(ctx, id);
@@ -512,7 +513,7 @@ public class ReservoirService implements RouterCreator, TenantInitHooks {
           if (conf.isEmpty()) {
             return poolNotFound(ctx, id);
           }
-          return storage.statsPool(id)
+          return storage.clusters().computeStats(id, Storage.sqlStreamFetchSize)
               .compose(stats -> HttpResponse.responseJson(ctx, 200)
                   .end(PoolStatsJson.toJson(stats).encode()));
         });
