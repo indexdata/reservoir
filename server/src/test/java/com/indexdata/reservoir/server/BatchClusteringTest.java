@@ -18,6 +18,7 @@ import io.vertx.ext.unit.junit.VertxUnitRunner;
 import io.vertx.sqlclient.Row;
 import io.vertx.sqlclient.SqlConnection;
 import io.vertx.sqlclient.Tuple;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -31,6 +32,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -569,8 +571,12 @@ public class BatchClusteringTest extends TestBase {
     Future<Void> update;
     try {
       deleted = storage.ingest().deleteByCql(cql);
-      Thread.sleep(300);
-      assertFalse(deleted.isComplete());
+      // the delete's lock statement has started and waits for first's row lock
+      Awaitility.await().atMost(Duration.ofSeconds(5)).until(() ->
+          await(storage.db().pool().preparedQuery("SELECT count(*) FROM pg_stat_activity"
+                  + " WHERE wait_event_type = 'Lock' AND query LIKE $1")
+              .execute(Tuple.of("SELECT id FROM " + globalRecords + "%ORDER BY id FOR UPDATE")))
+              .iterator().next().getLong(0) > 0);
       // late starts matching while the delete's lock statement waits ...
       await(storage.db().pool().preparedQuery("UPDATE " + globalRecords
               + " SET source_id = $1 WHERE id = $2")
