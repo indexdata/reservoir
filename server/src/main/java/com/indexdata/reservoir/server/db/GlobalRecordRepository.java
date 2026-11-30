@@ -43,16 +43,33 @@ public final class GlobalRecordRepository {
 
   /** Insert or update a global record by natural key, returning its UUID. */
   public Future<UUID> upsert(SqlClient client, UUID candidateId, String localId,
-      SourceId sourceId, int sourceVersion, JsonObject payload) {
-    String sql = """
+      SourceId sourceId, int sourceVersion, JsonObject payload, List<String> sharedLockKeys) {
+    // Taking the shared advisory locks here saves a separate lock statement per record. Keys
+    // are locked in list order, in a CTE that runs before the row is inserted or updated, so a
+    // transaction waiting for a pool lock does not hold the record's row lock yet (all paths
+    // take advisory locks before row locks).
+    String sql = sharedLockKeys.isEmpty() ? """
         INSERT INTO %s (id, local_id, source_id, source_version, payload)
         VALUES ($1, $2, $3, $4, $5)
         ON CONFLICT (local_id, source_id, source_version) DO UPDATE
         SET payload = $5
         RETURNING id
+        """.formatted(table()) : """
+        WITH locks AS MATERIALIZED (
+          SELECT count(pg_advisory_xact_lock_shared(hashtextextended(k, 0)))
+          FROM unnest($6::text[]) AS k)
+        INSERT INTO %s (id, local_id, source_id, source_version, payload)
+        SELECT $1::uuid, $2::text, $3::text, $4::integer, $5::jsonb FROM locks
+        ON CONFLICT (local_id, source_id, source_version) DO UPDATE
+        SET payload = EXCLUDED.payload
+        RETURNING id
         """.formatted(table());
+    Tuple tuple = Tuple.of(candidateId, localId, sourceId.toString(), sourceVersion, payload);
+    if (!sharedLockKeys.isEmpty()) {
+      tuple.addArrayOfString(sharedLockKeys.toArray(String[]::new));
+    }
     return client.preparedQuery(sql)
-        .execute(Tuple.of(candidateId, localId, sourceId.toString(), sourceVersion, payload))
+        .execute(tuple)
         .map(rows -> rows.iterator().next().getUUID("id"));
   }
 
@@ -89,6 +106,37 @@ public final class GlobalRecordRepository {
     return new SqlBuilder.SqlQuery("SELECT " + COLUMNS + " FROM " + table(), Tuple.tuple());
   }
 
+  /**
+   * Lock a global record by its natural key for a delete. Take it before touching cluster
+   * metadata, in the same order as ingest (global record row before cluster_meta rows).
+   */
+  public Future<Void> lockForDeleteByKey(SqlClient client, String localId, SourceId sourceId,
+      int sourceVersion) {
+    String sql = "SELECT id FROM " + table()
+        + " WHERE local_id = $1 AND source_id = $2 AND source_version = $3 FOR UPDATE";
+    return client.preparedQuery(sql)
+        .execute(Tuple.of(localId, sourceId.toString(), sourceVersion))
+        .mapEmpty();
+  }
+
+  /**
+   * Lock the global records matching an optional SQL WHERE clause for a delete, in id order.
+   * Take it before touching cluster metadata, in the same order as ingest. The delete must then
+   * work on the returned ids only: evaluating the WHERE clause again could include records
+   * committed after this lock was taken, which it does not hold.
+   *
+   * @return ids of the locked records
+   */
+  public Future<List<UUID>> lockForDeleteWhere(SqlClient client, String sqlWhere) {
+    String sql = "SELECT id FROM " + table()
+        + (sqlWhere == null ? "" : " WHERE " + sqlWhere) + " ORDER BY id FOR UPDATE";
+    return client.query(sql).execute().map(rows -> {
+      List<UUID> ids = new ArrayList<>(rows.rowCount());
+      rows.forEach(row -> ids.add(row.getUUID(0)));
+      return ids;
+    });
+  }
+
   /** Delete a single global record by its natural key. */
   public Future<Void> deleteByKey(SqlClient client, String localId, SourceId sourceId,
       int sourceVersion) {
@@ -99,11 +147,10 @@ public final class GlobalRecordRepository {
         .mapEmpty();
   }
 
-  /** Delete global records matching an optional SQL WHERE clause. */
-  public Future<Void> deleteByWhere(SqlClient client, String sqlWhere) {
-    String sql = sqlWhere == null
-        ? "DELETE FROM " + table()
-        : "DELETE FROM " + table() + " WHERE " + sqlWhere;
-    return client.query(sql).execute().mapEmpty();
+  /** Delete global records by id. */
+  public Future<Void> deleteByIds(SqlClient client, List<UUID> ids) {
+    return client.preparedQuery("DELETE FROM " + table() + " WHERE id = ANY($1)")
+        .execute(Tuple.tuple().addArrayOfUUID(ids.toArray(UUID[]::new)))
+        .mapEmpty();
   }
 }

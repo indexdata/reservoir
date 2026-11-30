@@ -351,27 +351,28 @@ public final class ClusterRepository {
         .mapEmpty();
   }
 
-  /** Bump cluster datestamps affected by bulk-deleting global records matching a WHERE clause. */
-  public Future<Integer> touchForDeletedRecordsWhere(SqlClient client, String sqlWhere,
+  /**
+   * Bump cluster datestamps affected by bulk-deleting the given global records. With
+   * negatedSourceVersionWhere, clusters that keep a record matching it are not bumped.
+   */
+  public Future<Integer> touchForDeletedRecords(SqlClient client, List<UUID> recordIds,
       String negatedSourceVersionWhere) {
     StringBuilder sql = new StringBuilder("""
         UPDATE %s AS m
         SET datestamp = $1
-        FROM %s, %s AS r
-        WHERE m.cluster_id = r.cluster_id AND r.record_id = id""".formatted(
-            tables().clusterMeta(), tables().globalRecords(), tables().clusterRecords()));
-    if (sqlWhere != null) {
-      sql.append(" AND ").append(sqlWhere);
-      if (negatedSourceVersionWhere != null) {
-        sql.append(" AND NOT EXISTS (SELECT 1 FROM ")
-            .append(tables().globalRecords()).append(", ")
-            .append(tables().clusterRecords()).append(" AS r")
-            .append(" WHERE m.cluster_id = r.cluster_id AND r.record_id = id")
-            .append(" AND ").append(negatedSourceVersionWhere).append(')');
-      }
+        FROM %s AS r
+        WHERE m.cluster_id = r.cluster_id AND r.record_id = ANY($2)""".formatted(
+            tables().clusterMeta(), tables().clusterRecords()));
+    if (negatedSourceVersionWhere != null) {
+      sql.append(" AND NOT EXISTS (SELECT 1 FROM ")
+          .append(tables().globalRecords()).append(", ")
+          .append(tables().clusterRecords()).append(" AS r")
+          .append(" WHERE m.cluster_id = r.cluster_id AND r.record_id = id")
+          .append(" AND ").append(negatedSourceVersionWhere).append(')');
     }
     return client.preparedQuery(sql.toString())
-        .execute(Tuple.of(LocalDateTime.now(ZoneOffset.UTC)))
+        .execute(Tuple.tuple().addLocalDateTime(LocalDateTime.now(ZoneOffset.UTC))
+            .addArrayOfUUID(recordIds.toArray(UUID[]::new)))
         .map(RowSet::rowCount);
   }
 
@@ -489,6 +490,174 @@ public final class ClusterRepository {
             Tuple.of(LocalDateTime.now(ZoneOffset.UTC), poolId, globalId))
         .compose(_ -> executor.execute(conn, "remove.record", deleteSql,
             Tuple.of(globalId, poolId)))
+        .mapEmpty();
+  }
+
+  /**
+   * Take the transaction-scoped advisory lock for one pool of this tenant. Live ingest takes it
+   * shared (ingest transactions do not block each other); batched pool initialization takes it
+   * exclusive, so it never interleaves with live ingest on the same pool.
+   */
+  public Future<Void> lockPool(SqlConnection conn, String poolId, boolean exclusive,
+      QueryExecutor executor) {
+    String sql = "SELECT " + (exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared")
+        + "(hashtextextended($1, 0))";
+    return executor.execute(conn, exclusive ? "lock" : "lock.shared", sql,
+            Tuple.of(poolLockKey(poolId)))
+        .mapEmpty();
+  }
+
+  /**
+   * Advisory lock keys of the given pools, sorted and without duplicates, for a statement that
+   * takes the shared pool locks itself (see GlobalRecordRepository.upsert).
+   */
+  public List<String> poolLockKeys(Collection<String> poolIds) {
+    return poolIds.stream().map(this::poolLockKey).distinct().sorted().toList();
+  }
+
+  /**
+   * Take the shared locks of all pools, in the same order as poolLockKeys, for a transaction
+   * that changes records of every pool, like deleting global records.
+   */
+  public Future<Void> lockAllPoolsShared(SqlClient client) {
+    String sql = """
+        SELECT count(pg_advisory_xact_lock_shared(hashtextextended(k, 0)))
+        FROM (SELECT $1 || id AS k FROM %s ORDER BY id COLLATE "C" OFFSET 0) AS p
+        """.formatted(tables().poolConfig());
+    return client.preparedQuery(sql).execute(Tuple.of(tables().clusterValues() + "/"))
+        .mapEmpty();
+  }
+
+  private String poolLockKey(String poolId) {
+    return tables().clusterValues() + "/" + poolId;
+  }
+
+  /**
+   * Look up the clusters of many match values of one pool in one statement. LATERAL with LIMIT 1
+   * (the index is unique) cannot be flattened into a join, so every key is one unique-index
+   * probe. A plain join, or LATERAL without LIMIT, let PostgreSQL 16 pick a hash join that reads
+   * all values of the pool for every batch when statistics lag behind a growing table (seen
+   * during pool initialization).
+   */
+  public SqlBuilder.SqlQuery buildBatchValueLookupQuery(String poolId, Collection<String> keys) {
+    String sql = """
+        SELECT v.cluster_id, v.match_value
+        FROM UNNEST($2::text[]) AS k(match_value)
+        CROSS JOIN LATERAL (
+          SELECT cv.cluster_id, cv.match_value FROM %s AS cv
+          WHERE cv.match_key_config_id = $1 AND cv.match_value = k.match_value
+          LIMIT 1
+        ) AS v
+        """.formatted(tables().clusterValues());
+    return new SqlBuilder.SqlQuery(sql, Tuple.tuple()
+        .addString(poolId)
+        .addArrayOfString(keys.toArray(String[]::new)));
+  }
+
+  /** Insert cluster_meta rows for new clusters of one pool. */
+  public Future<Void> createMetaEntries(SqlConnection conn, String poolId,
+      Collection<UUID> clusterIds, QueryExecutor executor) {
+    if (clusterIds.isEmpty()) {
+      return Future.succeededFuture();
+    }
+    String sql = """
+        INSERT INTO %s (cluster_id, datestamp, match_key_config_id)
+        SELECT id, $1, $2 FROM UNNEST($3::uuid[]) AS id
+        """.formatted(tables().clusterMeta());
+    Tuple params = Tuple.tuple()
+        .addLocalDateTime(LocalDateTime.now(ZoneOffset.UTC))
+        .addString(poolId)
+        .addArrayOfUUID(clusterIds.toArray(UUID[]::new));
+    return executor.execute(conn, "write.meta", sql, params).mapEmpty();
+  }
+
+  /** Move values and records of each source cluster to its target cluster. */
+  public Future<Void> mergeClusterPairs(SqlConnection conn, List<UUID> sources, List<UUID> targets,
+      QueryExecutor executor) {
+    if (sources.isEmpty()) {
+      return Future.succeededFuture();
+    }
+    Tuple params = Tuple.tuple()
+        .addArrayOfUUID(sources.toArray(UUID[]::new))
+        .addArrayOfUUID(targets.toArray(UUID[]::new));
+    String values = """
+        UPDATE %s AS t SET cluster_id = m.target
+        FROM UNNEST($1::uuid[], $2::uuid[]) AS m(source, target)
+        WHERE t.cluster_id = m.source
+        """.formatted(tables().clusterValues());
+    String records = """
+        UPDATE %s AS t SET cluster_id = m.target
+        FROM UNNEST($1::uuid[], $2::uuid[]) AS m(source, target)
+        WHERE t.cluster_id = m.source
+        """.formatted(tables().clusterRecords());
+    return executor.execute(conn, "merge.values", values, params)
+        .compose(_ -> executor.execute(conn, "merge.records", records, params))
+        .mapEmpty();
+  }
+
+  /** Insert match values; clusterIds and values are parallel lists. */
+  public Future<Void> addValues(SqlConnection conn, String poolId, List<UUID> clusterIds,
+      List<String> values, QueryExecutor executor) {
+    if (values.isEmpty()) {
+      return Future.succeededFuture();
+    }
+    String sql = """
+        INSERT INTO %s (cluster_id, match_key_config_id, match_value)
+        SELECT c, $1, v FROM UNNEST($2::uuid[], $3::text[]) AS x(c, v)
+        """.formatted(tables().clusterValues());
+    Tuple params = Tuple.tuple()
+        .addString(poolId)
+        .addArrayOfUUID(clusterIds.toArray(UUID[]::new))
+        .addArrayOfString(values.toArray(String[]::new));
+    return executor.execute(conn, "write.values", sql, params).mapEmpty();
+  }
+
+  /**
+   * Upsert cluster assignments of many records; {@code recordIds} (distinct) and
+   * {@code clusterIds} are parallel lists.
+   */
+  public Future<Void> upsertClusterRecords(SqlConnection conn, String poolId,
+      List<UUID> recordIds, List<UUID> clusterIds, QueryExecutor executor) {
+    if (recordIds.isEmpty()) {
+      return Future.succeededFuture();
+    }
+    String sql = """
+        INSERT INTO %s (record_id, match_key_config_id, cluster_id)
+        SELECT r, $1, c FROM UNNEST($2::uuid[], $3::uuid[]) AS x(r, c)
+        ON CONFLICT (record_id, match_key_config_id)
+        DO UPDATE SET cluster_id = EXCLUDED.cluster_id
+        """.formatted(tables().clusterRecords());
+    Tuple params = Tuple.tuple()
+        .addString(poolId)
+        .addArrayOfUUID(recordIds.toArray(UUID[]::new))
+        .addArrayOfUUID(clusterIds.toArray(UUID[]::new));
+    return executor.execute(conn, "write.record", sql, params).mapEmpty();
+  }
+
+  /** Remove many records from their clusters of one pool and touch those clusters. */
+  public Future<Void> removeClusterRecords(SqlConnection conn, String poolId,
+      List<UUID> recordIds, QueryExecutor executor) {
+    if (recordIds.isEmpty()) {
+      return Future.succeededFuture();
+    }
+    String touchSql = """
+        UPDATE %s AS m
+        SET datestamp = $1
+        FROM %s AS r
+        WHERE m.cluster_id = r.cluster_id
+          AND r.match_key_config_id = $2
+          AND r.record_id = ANY($3)
+        """.formatted(tables().clusterMeta(), tables().clusterRecords());
+    String deleteSql = "DELETE FROM " + tables().clusterRecords()
+        + " WHERE match_key_config_id = $1 AND record_id = ANY($2)";
+    UUID[] ids = recordIds.toArray(UUID[]::new);
+    return executor.execute(conn, "remove.meta", touchSql, Tuple.tuple()
+            .addLocalDateTime(LocalDateTime.now(ZoneOffset.UTC))
+            .addString(poolId)
+            .addArrayOfUUID(ids))
+        .compose(_ -> executor.execute(conn, "remove.record", deleteSql, Tuple.tuple()
+            .addString(poolId)
+            .addArrayOfUUID(ids)))
         .mapEmpty();
   }
 

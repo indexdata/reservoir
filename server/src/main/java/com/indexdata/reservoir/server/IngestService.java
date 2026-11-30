@@ -47,9 +47,12 @@ public class IngestService {
       ClusteringService clustering, MatcherRegistry matchers) {
     this(db, globalRecords, clusters, matchers, (conn, upsert, keys) -> {
       UUID candidateId = UUID.randomUUID();
+      // the upsert takes the shared pool locks, so clustering does not need its own statement
+      List<String> lockKeys = clusters.poolLockKeys(keys.stream().map(r -> r.poolId).toList());
       return globalRecords.upsert(conn, candidateId, upsert.localId(), upsert.sourceId(),
-              upsert.sourceVersion(), upsert.payload())
-          .compose(id -> clustering.assign(conn, id, keys).map(_ -> id.equals(candidateId)));
+              upsert.sourceVersion(), upsert.payload(), lockKeys)
+          .compose(id -> clustering.assignWithPoolsLocked(conn, id, keys)
+              .map(_ -> id.equals(candidateId)));
     });
   }
 
@@ -134,7 +137,11 @@ public class IngestService {
         });
   }
 
-  /** Delete one global record and touch the clusters it belonged to. */
+  /**
+   * Delete one global record and touch the clusters it belonged to. Lock order, as in ingest:
+   * the shared locks of all pools (so the delete waits for running pool initialization
+   * batches), then the global record row, then cluster_meta rows.
+   */
   Future<Void> delete(String localIdentifier, SourceId sourceId, int sourceVersion) {
     return delete(localIdentifier, sourceId, sourceVersion, IngestGuard.NONE);
   }
@@ -142,20 +149,29 @@ public class IngestService {
   private Future<Void> delete(String localIdentifier, SourceId sourceId, int sourceVersion,
       IngestGuard guard) {
     return db.withTransaction(conn -> guard.check(conn)
+        .compose(_ -> clusters.lockAllPoolsShared(conn))
+        .compose(_ -> globalRecords.lockForDeleteByKey(
+            conn, localIdentifier, sourceId, sourceVersion))
         .compose(_ -> clusters.touchForDeletedRecord(
             conn, localIdentifier, sourceId, sourceVersion))
         .compose(_ -> globalRecords.deleteByKey(
             conn, localIdentifier, sourceId, sourceVersion)));
   }
 
-  /** Delete global records matching a parsed CQL query and update cluster datestamps. */
+  /**
+   * Delete global records matching a parsed CQL query and update cluster datestamps, in one
+   * transaction with the same lock order as single deletes. The datestamp update and the delete
+   * use the ids locked first, so they never reach a record this transaction has not locked.
+   */
   public Future<Void> deleteByCql(ParsedCql cql) {
-    return clusters.touchForDeletedRecordsWhere(
-            db.client(), cql.where(), cql.negatedSourceVersionWhere())
-        .compose(updated -> {
-          log.info("Number of meta records updated = {}", updated);
-          return globalRecords.deleteByWhere(db.client(), cql.where());
-        });
+    return db.withTransaction(conn -> clusters.lockAllPoolsShared(conn)
+        .compose(_ -> globalRecords.lockForDeleteWhere(conn, cql.where()))
+        .compose(ids -> ids.isEmpty() ? Future.succeededFuture()
+            : clusters.touchForDeletedRecords(conn, ids, cql.negatedSourceVersionWhere())
+                .compose(updated -> {
+                  log.info("Number of meta records updated = {}", updated);
+                  return globalRecords.deleteByIds(conn, ids);
+                })));
   }
 
   /** Update/insert a set of global records from a JSON read stream. */
