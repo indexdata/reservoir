@@ -140,6 +140,11 @@
       <artifactId>rest-assured</artifactId>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>io.rest-assured</groupId>
+      <artifactId>json-path-gpath</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- logging see http://www.slf4j.org/legacy.html -->
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
