@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 /** Initialization work attempted, including work subsequently rolled back. */
@@ -26,17 +27,18 @@ public final class InitializationMetrics {
     recordsFailed = records("failure");
     clusters = Counter.builder("reservoir_initialization_clusters_found_total")
         .description("Clusters found during attempted initialization work")
-        .register(registry);
+        .register(Objects.requireNonNull(registry));
     keys = DistributionSummary.builder("reservoir_initialization_keys_per_record")
         .description("Keys returned by the matcher per attempted record")
         .serviceLevelObjectives(0.5, 1, 2, 5, 10, 20, 50, 100, 250, 500, 1000)
-        .register(registry);
+        .register(Objects.requireNonNull(registry));
   }
 
   private Counter records(String outcome) {
     return Counter.builder("reservoir_initialization_record_attempts_total")
         .description("Record attempts; success does not imply transaction commit")
-        .tag("outcome", outcome).register(registry);
+        .tag("outcome", Objects.requireNonNull(outcome))
+        .register(Objects.requireNonNull(registry));
   }
 
   private String stage(String stage) {
@@ -54,7 +56,8 @@ public final class InitializationMetrics {
             .publishPercentileHistogram()
             .minimumExpectedValue(Duration.ofNanos(1000))
             .maximumExpectedValue(Duration.ofMinutes(5))
-            .register(registry)).record(nanos, TimeUnit.NANOSECONDS);
+            .register(Objects.requireNonNull(registry)))
+            .record(nanos, TimeUnit.NANOSECONDS);
   }
 
   /** Count rows from attempted statements, regardless of later transaction outcome. */
@@ -62,7 +65,9 @@ public final class InitializationMetrics {
     rows.computeIfAbsent(stage(stage), normalized ->
         Counter.builder("reservoir_initialization_rows_total")
             .description("Rows returned or affected by attempted statements, before commit")
-            .tag("stage", normalized).register(registry)).increment(count);
+            .tag("stage", Objects.requireNonNull(normalized))
+            .register(Objects.requireNonNull(registry)))
+            .increment(count);
   }
 
   public void keys(int count) {

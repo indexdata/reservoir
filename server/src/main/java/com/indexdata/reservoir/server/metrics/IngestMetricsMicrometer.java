@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.Timer;
 import io.vertx.micrometer.backends.BackendRegistries;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -38,9 +39,9 @@ public class IngestMetricsMicrometer implements IngestMetrics {
   public static Counter createCounter(SourceId sourceId, String result) {
     return Counter.builder("reservoir_records_ingested_total")
       .description("Total number of reservoir records ingested")
-      .tag("source_id", sourceId.toString())
-      .tag("result", result)
-      .register(registry);
+      .tag("source_id", Objects.requireNonNull(sourceId.toString()))
+      .tag("result", Objects.requireNonNull(result))
+      .register(Objects.requireNonNull(registry));
   }
 
   private Counter getCounter(Map<String, Counter> counterMap, SourceId sourceId, String result) {
@@ -66,9 +67,9 @@ public class IngestMetricsMicrometer implements IngestMetrics {
       .publishPercentileHistogram()
       .minimumExpectedValue(Duration.ofNanos(minExpectedNs))
       .maximumExpectedValue(Duration.ofNanos(maxExpectedNS))
-      .tag("source_id", sourceId.toString())
-      .tag("phase", phase)
-      .register(registry);
+      .tag("source_id", Objects.requireNonNull(sourceId.toString()))
+      .tag("phase", Objects.requireNonNull(phase))
+      .register(Objects.requireNonNull(registry));
   }
 
   private Timer getTimer(Map<String, Timer> timerMap, SourceId sourceId, String phase) {
@@ -110,17 +111,17 @@ public class IngestMetricsMicrometer implements IngestMetrics {
 
   @Override
   public void recordMatcher(long amount, TimeUnit unit) {
-    timerMatcher.record(amount, unit);
+    timerMatcher.record(amount, Objects.requireNonNull(unit));
   }
 
   @Override
   public void recordStoring(long amount, TimeUnit unit) {
-    timerStoring.record(amount, unit);
+    timerStoring.record(amount, Objects.requireNonNull(unit));
   }
 
   @Override
   public void recordParsing(long amount, TimeUnit unit) {
-    timerParsing.record(amount, unit);
+    timerParsing.record(amount, Objects.requireNonNull(unit));
   }
 
 }

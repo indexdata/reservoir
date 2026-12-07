@@ -18,9 +18,9 @@ public record Cluster(
 ) {
 
   private static final Comparator<GlobalRecord> RECORD_ORDER =
-      Comparator.comparing(GlobalRecord::sourceId)
-          .thenComparingInt(GlobalRecord::sourceVersion)
-          .thenComparing(GlobalRecord::localId);
+      Comparator.comparing((GlobalRecord rec) -> rec.sourceId())
+        .thenComparingInt(rec -> rec.sourceVersion())
+        .thenComparing(rec -> rec.localId());
 
   public Cluster {
     Objects.requireNonNull(clusterId, "clusterId must not be null");
@@ -44,7 +44,8 @@ public record Cluster(
     }
     Map<String, Integer> latestVersionBySource = new HashMap<>();
     for (GlobalRecord rec : rawRecords) {
-      latestVersionBySource.merge(rec.sourceId(), rec.sourceVersion(), Math::max);
+      latestVersionBySource.merge(rec.sourceId(), rec.sourceVersion(),
+          (previous, current) -> Math.max(previous, current));
     }
     List<GlobalRecord> filtered = new ArrayList<>(rawRecords.size());
     for (GlobalRecord rec : rawRecords) {

@@ -64,7 +64,7 @@ public record ModuleInvocation(String moduleName, String functionName) {
    */
   public static String formatList(List<ModuleInvocation> invocations) {
     return invocations.stream()
-        .map(ModuleInvocation::format)
+        .map(invocation -> invocation.format())
         .collect(Collectors.joining(","));
   }
 

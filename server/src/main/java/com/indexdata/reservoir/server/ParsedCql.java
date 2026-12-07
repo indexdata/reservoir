@@ -57,7 +57,10 @@ public record ParsedCql(
     PgCqlQuery pgCqlQuery = definition.parse(query);
     String where = pgCqlQuery.getWhereClause();
     String orderBy = pgCqlQuery.getOrderByClause();
+    // EnumSet rejects null elements; dropping the inferred element annotation is safe here.
+    @SuppressWarnings("null")
     EnumSet<CqlFields> filterFields = EnumSet.noneOf(CqlFields.class);
+    @SuppressWarnings("null")
     EnumSet<CqlFields> sortFields = EnumSet.noneOf(CqlFields.class);
     String negatedWhere = null;
     if (query != null && !query.isBlank()) {

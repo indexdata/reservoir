@@ -141,7 +141,9 @@ public final class JitRuntimeProbe {
                 }
               }).connect("127.0.0.1", server.getLocalPort()).sync().channel();
           try {
-            channel.pipeline().get(SslHandler.class).handshakeFuture().sync();
+            @SuppressWarnings("null")
+            SslHandler sslHandler = channel.pipeline().get(SslHandler.class);
+            sslHandler.handshakeFuture().sync();
           } finally {
             channel.close().sync();
           }
