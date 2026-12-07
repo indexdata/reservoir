@@ -8,9 +8,9 @@ import io.vertx.core.http.HttpResponseExpectation;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.client.HttpRequest;
-import io.vertx.ext.web.client.HttpResponse;
 import io.vertx.ext.web.client.WebClient;
 import java.util.Map;
+import java.util.Objects;
 
 public class VertxSolrWebClient implements VertxSolrClient {
 
@@ -42,7 +42,7 @@ public class VertxSolrWebClient implements VertxSolrClient {
         .sendJson(docs)
         .expecting(HttpResponseExpectation.SC_SUCCESS)
         .expecting(HttpResponseExpectation.JSON)
-        .map(HttpResponse::bodyAsJsonObject);
+        .map(response -> Objects.requireNonNull(response).bodyAsJsonObject());
   }
 
   @Override
@@ -54,7 +54,7 @@ public class VertxSolrWebClient implements VertxSolrClient {
         .send()
         .expecting(HttpResponseExpectation.SC_SUCCESS)
         .expecting(HttpResponseExpectation.JSON)
-        .map(HttpResponse::bodyAsJsonObject);
+        .map(response -> Objects.requireNonNull(response).bodyAsJsonObject());
   }
 
   @Override
@@ -65,6 +65,6 @@ public class VertxSolrWebClient implements VertxSolrClient {
         .send()
         .expecting(HttpResponseExpectation.SC_SUCCESS)
         .expecting(HttpResponseExpectation.JSON)
-        .map(HttpResponse::bodyAsJsonObject);
+        .map(response -> Objects.requireNonNull(response).bodyAsJsonObject());
   }
 }

@@ -33,7 +33,7 @@ public class SruService {
   private static Future<SruSqlQuery> evaluateWhereClause(RoutingContext ctx,
       PreparedSruQuery prepared) {
     // getWhereClause can be CPU intensive (may execute JS term mappers), so run on worker thread
-    return ctx.vertx().executeBlocking(() -> {
+    return ctx.vertx().<SruSqlQuery>executeBlocking(() -> {
       String where = prepared.query().getWhereClause();
       return new SruSqlQuery(where, prepared.usesClusterValues().get());
     });
@@ -151,7 +151,8 @@ public class SruService {
     AtomicBoolean usesClusterValues = new AtomicBoolean();
     // could be expensive as JS module may be called
     return createDefinition(ctx, storage, usesClusterValues)
-        .map(definition -> new PreparedSruQuery(definition.parse(query), usesClusterValues));
+        .<PreparedSruQuery>map(definition ->
+            new PreparedSruQuery(definition.parse(query), usesClusterValues));
   }
 
   static Future<Void> getSearchRetrieveResponse(RoutingContext ctx, String query) {

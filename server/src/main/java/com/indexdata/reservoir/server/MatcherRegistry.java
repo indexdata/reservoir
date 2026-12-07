@@ -63,7 +63,7 @@ public class MatcherRegistry {
                       + "' does not exist for '" + invocation + "'");
             }
             return ModuleCache.getInstance().lookup(tenant, entity.get())
-                .map(module -> new ModuleExecutable(module, invocation, vertx));
+                .<ModuleExecutable>map(module -> new ModuleExecutable(module, invocation, vertx));
           }));
     }
     return Future.all(futures).map(results -> {
@@ -177,7 +177,7 @@ public class MatcherRegistry {
                 + invocation.moduleName() + "' not found");
           }
           return ModuleCache.getInstance().lookup(tenant, entity.get())
-              .map(mod -> new ModuleExecutable(mod, invocation, vertx));
+              .<ModuleExecutable>map(mod -> new ModuleExecutable(mod, invocation, vertx));
         });
   }
 

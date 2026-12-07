@@ -332,7 +332,7 @@ public final class ClusterRepository {
             tables().clusterRecords(), sqlWhere);
     return client.preparedQuery(sql)
         .execute(Tuple.of(LocalDateTime.now(ZoneOffset.UTC)))
-        .map(RowSet::rowCount);
+        .map(rowSet -> rowSet.rowCount());
   }
 
   /** Bump cluster datestamps affected by deleting a single global record. */
@@ -373,7 +373,7 @@ public final class ClusterRepository {
     return client.preparedQuery(sql.toString())
         .execute(Tuple.tuple().addLocalDateTime(LocalDateTime.now(ZoneOffset.UTC))
             .addArrayOfUUID(recordIds.toArray(UUID[]::new)))
-        .map(RowSet::rowCount);
+        .map(rowSet -> rowSet.rowCount());
   }
 
   /**

@@ -102,7 +102,7 @@ public final class SqlBuilder {
           "Expected " + expected + " '?' placeholders but found "
               + placeholderCount + " in fragment: " + fragment);
     }
-    if (expected == 0) {
+    if (values == null || values.length == 0) {
       sql.append(fragment);
       return this;
     }

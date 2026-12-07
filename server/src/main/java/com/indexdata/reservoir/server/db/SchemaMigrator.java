@@ -39,7 +39,7 @@ public final class SchemaMigrator {
 
   private record Migration(int version, String description, String resourcePath) { }
 
-  private static final List<Migration> MIGRATIONS = List.of(
+  private static final List<Migration> MIGRATIONS = List.<Migration>of(
       new Migration(1, "baseline", "db/migrations/V001__baseline.sql"),
       new Migration(2, "normalize_pool_matchers", "db/migrations/V002__normalize_pool_matchers.sql")
   );

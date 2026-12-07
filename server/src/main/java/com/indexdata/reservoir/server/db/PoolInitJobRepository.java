@@ -72,10 +72,10 @@ public final class PoolInitJobRepository {
         """.formatted(table(), NEW_LEASE, DB_NOW, COLUMNS);
     return client.preparedQuery(sql)
         .execute(Tuple.of(jobId, poolId, token))
-        .map(rows -> {
+        .<Optional<CreatedJob>>map(rows -> {
           RowIterator<Row> iterator = rows.iterator();
           return iterator.hasNext()
-              ? Optional.of(new CreatedJob(fromRow(iterator.next()),
+              ? Optional.<CreatedJob>of(new CreatedJob(fromRow(iterator.next()),
                   new Claim(jobId, poolId, token)))
               : Optional.empty();
         });
@@ -146,10 +146,10 @@ public final class PoolInitJobRepository {
         """.formatted(table(), NEW_LEASE, table(), DB_NOW);
     return client.preparedQuery(sql)
         .execute(Tuple.of(poolId, token))
-        .map(rows -> {
+        .<Optional<Claim>>map(rows -> {
           RowIterator<Row> iterator = rows.iterator();
           return iterator.hasNext()
-              ? Optional.of(new Claim(iterator.next().getUUID("id"), poolId, token))
+              ? Optional.<Claim>of(new Claim(iterator.next().getUUID("id"), poolId, token))
               : Optional.empty();
         });
   }
@@ -183,13 +183,14 @@ public final class PoolInitJobRepository {
         """.formatted(table());
     return conn.preparedQuery(sql)
         .execute(Tuple.of(jobId))
-        .map(rows -> {
+        .<Optional<LockedJob>>map(rows -> {
           RowIterator<Row> iterator = rows.iterator();
           if (!iterator.hasNext()) {
             return Optional.empty();
           }
           Row row = iterator.next();
-          return Optional.of(new LockedJob(row.getUUID("claim_token"), row.getUUID("checkpoint")));
+          return Optional.<LockedJob>of(
+              new LockedJob(row.getUUID("claim_token"), row.getUUID("checkpoint")));
         });
   }
 

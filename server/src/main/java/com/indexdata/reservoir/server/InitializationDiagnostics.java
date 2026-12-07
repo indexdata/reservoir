@@ -127,7 +127,7 @@ class InitializationDiagnostics {
     if (metrics != null) {
       metrics.keys(count);
     }
-    keyCounts.merge(count, 1L, Long::sum);
+    keyCounts.merge(count, 1L, (previous, increment) -> previous + increment);
   }
 
   void clusters(int count) {
