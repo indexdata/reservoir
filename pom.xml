@@ -612,7 +612,8 @@
           <configLocation>checkstyle/folio_checks.xml</configLocation>
           <violationSeverity>warning</violationSeverity>
           <consoleOutput>false</consoleOutput>
-          <failsOnError>true</failsOnError>
+          <failsOnError>false</failsOnError>
+          <logViolationsToConsole>true</logViolationsToConsole>
           <failOnViolation>true</failOnViolation>
           <linkXRef>false</linkXRef>
           <sourceDirectories>

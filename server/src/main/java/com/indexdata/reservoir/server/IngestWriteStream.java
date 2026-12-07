@@ -1,6 +1,5 @@
 package com.indexdata.reservoir.server;
 
-import com.indexdata.reservoir.module.impl.ModuleJsonPath;
 import com.indexdata.reservoir.server.entity.GlobalRecordJson;
 import com.indexdata.reservoir.server.entity.IngestOutcome;
 import io.vertx.core.Future;
@@ -9,7 +8,6 @@ import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
 import io.vertx.core.streams.WriteStream;
-import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
