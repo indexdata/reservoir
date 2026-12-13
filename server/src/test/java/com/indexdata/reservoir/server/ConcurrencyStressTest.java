@@ -12,6 +12,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
+import io.vertx.pgclient.PgException;
 import io.vertx.sqlclient.Row;
 import io.vertx.sqlclient.Tuple;
 import java.util.ArrayList;
@@ -49,18 +50,46 @@ import org.junit.runner.RunWith;
  */
 @RunWith(VertxUnitRunner.class)
 public class ConcurrencyStressTest extends TestBase {
-  private static final int SEED_RECORDS = 1500;
-  private static final int KEYS = 800;
-  private static final int WORKERS = 8;
-  private static final int OPS_PER_WORKER = 60;
-  private static final int ROUNDS = 3;
-  private static final int INIT_BATCH_SIZE = 50;
-  private static final int HOT_RECORDS = 8;
+  private static final int SEED_RECORDS = positiveEnv("STRESS_SEED_RECORDS", 1500);
+  private static final int KEYS = positiveEnv("STRESS_KEYS", 800);
+  private static final int WORKERS = positiveEnv("STRESS_WORKERS", 8);
+  private static final int OPS_PER_WORKER = positiveEnv("STRESS_OPS_PER_WORKER", 60);
+  private static final int ROUNDS = positiveEnv("STRESS_ROUNDS", 3);
+  private static final int INIT_BATCH_SIZE = positiveEnv("STRESS_INIT_BATCH_SIZE", 50);
+  private static final int HOT_RECORDS = positiveEnv("STRESS_HOT_RECORDS", 8);
 
   private Storage storage;
   private String source;
   private String pool;
   private IngestMatcher matcher;
+
+  private static int positiveEnv(String name, int defaultValue) {
+    String value = System.getenv(name);
+    int result = value == null ? defaultValue : Integer.parseInt(value);
+    if (result < 1) {
+      throw new IllegalArgumentException(name + " must be positive");
+    }
+    return result;
+  }
+
+  private static String failureDetails(Throwable error) {
+    StringBuilder result = new StringBuilder(error.toString());
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof PgException pg) {
+        result.append(" ").append(new JsonObject()
+            .put("sqlState", pg.getSqlState()).put("severity", pg.getSeverity())
+            .put("message", pg.getErrorMessage()).put("detail", pg.getDetail())
+            .put("hint", pg.getHint()).put("where", pg.getWhere())
+            .put("position", pg.getPosition()).put("internalQuery", pg.getInternalQuery())
+            .put("internalPosition", pg.getInternalPosition()).put("schema", pg.getSchema())
+            .put("table", pg.getTable()).put("column", pg.getColumn())
+            .put("dataType", pg.getDataType()).put("constraint", pg.getConstraint())
+            .put("file", pg.getFile()).put("line", pg.getLine())
+            .put("routine", pg.getRoutine()).encode());
+      }
+    }
+    return result.toString();
+  }
 
   private static <T> T await(Future<T> future) throws Exception {
     return future.toCompletionStage().toCompletableFuture().get(120, TimeUnit.SECONDS);
@@ -177,13 +206,14 @@ public class ConcurrencyStressTest extends TestBase {
   }
 
   /** Run ops one after another; collect failures instead of stopping. */
-  private Future<Void> runWorker(List<Op> ops, List<String> failures) {
+  private Future<Void> runWorker(List<Op> ops, List<String> failures, String context) {
     Future<Void> future = Future.succeededFuture();
     for (Op op : ops) {
       future = future.compose(_ -> op.run().get()
           .recover(e -> {
+            log.error(context + " " + op.description() + ": " + failureDetails(e), e);
             synchronized (failures) {
-              failures.add(op.description() + ": " + e);
+              failures.add(op.description() + ": " + failureDetails(e));
             }
             return Future.succeededFuture();
           }));
@@ -228,7 +258,14 @@ public class ConcurrencyStressTest extends TestBase {
     String seedValue = System.getenv("STRESS_SEED");
     long seed = seedValue == null ? new Random().nextLong() : Long.parseLong(seedValue);
     String context = "STRESS_SEED=" + seed;
-    log.info("ConcurrencyStressTest {}", context);
+    if (KEYS < WORKERS) {
+      throw new IllegalArgumentException("STRESS_KEYS must be at least STRESS_WORKERS");
+    }
+    log.info("ConcurrencyStressTest {} STRESS_ROUNDS={} STRESS_SEED_RECORDS={} STRESS_KEYS={}"
+            + " STRESS_WORKERS={} STRESS_OPS_PER_WORKER={} STRESS_INIT_BATCH_SIZE={}"
+            + " STRESS_HOT_RECORDS={} STRESS_SHARED_KEYS={}",
+        context, ROUNDS, SEED_RECORDS, KEYS, WORKERS, OPS_PER_WORKER, INIT_BATCH_SIZE,
+        HOT_RECORDS, "true".equals(System.getenv("STRESS_SHARED_KEYS")));
     Random random = new Random(seed);
     List<String> localIds = new ArrayList<>();
     seed(random, localIds);
@@ -236,6 +273,8 @@ public class ConcurrencyStressTest extends TestBase {
     PoolInitializationService.batchSize = INIT_BATCH_SIZE;
     try {
       for (int round = 0; round < ROUNDS; round++) {
+        String where = context + " round " + round;
+        log.info("{} starting", where);
         List<List<Op>> workers = new ArrayList<>();
         for (int w = 0; w < WORKERS; w++) {
           List<Op> ops = new ArrayList<>();
@@ -252,14 +291,14 @@ public class ConcurrencyStressTest extends TestBase {
         }
         List<String> failures = new ArrayList<>();
         List<Future<?>> running = new ArrayList<>();
-        Future<Integer> init = initialize(null, 0);
+        Future<Integer> init = initialize(null, 0)
+            .onFailure(e -> log.error(where + " initialization: " + failureDetails(e), e));
         running.add(init);
-        for (List<Op> ops : workers) {
-          running.add(runWorker(ops, failures));
+        for (int w = 0; w < workers.size(); w++) {
+          running.add(runWorker(workers.get(w), failures, where + " worker " + w));
         }
         // failures are checked below, with the seed in the message
         await(Future.join(running).otherwiseEmpty());
-        String where = context + " round " + round;
         assertTrue(where + ": initialization failed: " + init.cause(), init.succeeded());
         assertEquals(where + ": failed operations " + failures, List.of(), failures);
         assertEquals(where, List.of(), violations());
