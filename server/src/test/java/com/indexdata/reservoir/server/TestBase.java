@@ -66,6 +66,14 @@ public class TestBase {
 
   @AfterClass
   public static void afterClass(TestContext context) {
+    try {
+      Path logs = Path.of("target", "postgresql-logs");
+      Files.createDirectories(logs);
+      Files.writeString(logs.resolve(postgresSQLContainer.getContainerId() + ".log"),
+          postgresSQLContainer.getLogs());
+    } catch (IOException e) {
+      log.error("Unable to save PostgreSQL logs", e);
+    }
     postgresSQLContainer.close();
     Future.succeededFuture()
         .compose(x -> vertx.close())
@@ -74,8 +82,21 @@ public class TestBase {
   }
 
   @BeforeClass
-  public static void beforeClass(TestContext context) throws IOException, SAXException {
+  public static void beforeClass(TestContext context)
+      throws IOException, SAXException, InterruptedException {
     postgresSQLContainer = TenantPgPoolContainer.create();
+    // The factory starts the container. Reload logging settings before opening application pools.
+    postgresSQLContainer.followOutput(frame -> log.info("PostgreSQL: {}", frame.getUtf8String()));
+    var configured = postgresSQLContainer.execInContainer("psql", "-v", "ON_ERROR_STOP=1",
+        "-U", postgresSQLContainer.getUsername(), "-d", postgresSQLContainer.getDatabaseName(),
+        "-c", "ALTER SYSTEM SET log_lock_waits = on",
+        "-c", "ALTER SYSTEM SET log_error_verbosity = verbose",
+        "-c", "ALTER SYSTEM SET log_min_error_statement = error",
+        "-c", "ALTER SYSTEM SET log_line_prefix = '%m [%p] tx=%x db=%d user=%u '",
+        "-c", "SELECT pg_reload_conf()");
+    if (configured.getExitCode() != 0) {
+      throw new IOException("Unable to configure PostgreSQL diagnostics: " + configured.getStderr());
+    }
     URL schemaFile = MainVerticleTest.class.getResource("/OAI-PMH.xsd");
     SchemaFactory schemaFactory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
     Schema schema = schemaFactory.newSchema(schemaFile);
