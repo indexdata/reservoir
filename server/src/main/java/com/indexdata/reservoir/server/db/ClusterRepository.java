@@ -7,7 +7,6 @@ import com.indexdata.reservoir.server.entity.Cluster;
 import com.indexdata.reservoir.server.entity.ClusterMeta;
 import com.indexdata.reservoir.server.entity.GlobalRecord;
 import com.indexdata.reservoir.server.entity.PoolStats;
-import com.indexdata.reservoir.util.SourceId;
 import io.vertx.core.Future;
 import io.vertx.sqlclient.Row;
 import io.vertx.sqlclient.RowIterator;
@@ -333,22 +332,6 @@ public final class ClusterRepository {
     return client.preparedQuery(sql)
         .execute(Tuple.of(LocalDateTime.now(ZoneOffset.UTC)))
         .map(rowSet -> rowSet.rowCount());
-  }
-
-  /** Bump cluster datestamps affected by deleting a single global record. */
-  public Future<Void> touchForDeletedRecord(SqlClient client, String localId, SourceId sourceId,
-      int sourceVersion) {
-    String sql = """
-        UPDATE %s AS m
-        SET datestamp = $4
-        FROM %s, %s AS r
-        WHERE m.cluster_id = r.cluster_id AND r.record_id = id
-          AND local_id = $1 AND source_id = $2 AND source_version = $3
-        """.formatted(tables().clusterMeta(), tables().globalRecords(), tables().clusterRecords());
-    return client.preparedQuery(sql)
-        .execute(Tuple.of(localId, sourceId.toString(), sourceVersion,
-            LocalDateTime.now(ZoneOffset.UTC)))
-        .mapEmpty();
   }
 
   /**

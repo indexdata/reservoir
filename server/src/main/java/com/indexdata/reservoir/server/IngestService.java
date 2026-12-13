@@ -140,7 +140,8 @@ public class IngestService {
   /**
    * Delete one global record and touch the clusters it belonged to. Lock order, as in ingest:
    * the shared locks of all pools (so the delete waits for running pool initialization
-   * batches), then the global record row, then cluster_meta rows.
+   * batches), then the global record row, then cluster_meta rows. Touch and delete only the
+   * locked UUID, since the natural key may match an unlocked replacement in a later statement.
    */
   Future<Void> delete(String localIdentifier, SourceId sourceId, int sourceVersion) {
     return delete(localIdentifier, sourceId, sourceVersion, IngestGuard.NONE);
@@ -152,10 +153,9 @@ public class IngestService {
         .compose(_ -> clusters.lockAllPoolsShared(conn))
         .compose(_ -> globalRecords.lockForDeleteByKey(
             conn, localIdentifier, sourceId, sourceVersion))
-        .compose(_ -> clusters.touchForDeletedRecord(
-            conn, localIdentifier, sourceId, sourceVersion))
-        .compose(_ -> globalRecords.deleteByKey(
-            conn, localIdentifier, sourceId, sourceVersion)));
+        .compose(ids -> ids.isEmpty() ? Future.succeededFuture()
+            : clusters.touchForDeletedRecords(conn, ids, null)
+                .compose(_ -> globalRecords.deleteByIds(conn, ids))));
   }
 
   /**

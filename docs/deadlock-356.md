@@ -38,11 +38,12 @@ logs and Surefire reports, including on failure. Stress failures include the see
 round, worker, operation, stack trace and PostgreSQL exception fields. Server logs
 are needed for the statements of all participants in a deadlock cycle.
 
-## Source review
+## Source review before the fix
 
 The issue's CI report records `40P01` on `delete h4`, seed
 `-2152592685859587614`, round 0. The original report has no PostgreSQL deadlock
-cycle: <https://github.com/indexdata/reservoir/issues/356>.
+cycle: <https://github.com/indexdata/reservoir/issues/356>. The following describes
+the implementation at the time of the reproduction, before the fix below.
 
 - `GlobalRecordRepository.lockForDeleteByKey` discards the `SELECT FOR UPDATE`
   result. `IngestService.delete` subsequently touches metadata and deletes using
@@ -104,3 +105,31 @@ Validation after capture: `BatchClusteringTest` (14 tests) and the original
 three-round `ConcurrencyStressTest` with the reported seed passed, as did Maven's
 configured Checkstyle checks. The GitHub Actions artifact-upload steps have not
 been exercised locally.
+
+## Preventing the observed lock-order inversion
+
+Single-record delete now uses only the UUID returned by `SELECT FOR UPDATE`, for
+both the cluster datestamp update and record deletion. An empty locking result
+ends the operation without writes. This follows the existing CQL-delete approach
+and removes the natural-key queries that could reach an unlocked replacement.
+It adds no retries and leaves the pool-lock and transaction boundaries unchanged.
+
+`BatchClusteringTest.deleteSkipsReplacementCommittedWhileLocking` controls a
+concurrent replacement using a transaction barrier and observes the delete's
+actual row-lock wait through `pg_stat_activity`. The replacement commits after
+the locking query has taken its snapshot. The test verifies that both the
+replacement and its cluster datestamp remain unchanged. It fails on the original
+implementation because delete touches the replacement's cluster. No timing delay
+or production test hook is needed.
+
+This establishes a concrete way the locking query can return no UUID while later
+statements see a replacement; it does not claim that every possible clustering
+deadlock has been eliminated.
+
+With the fix, the reported seed completed all **100 rounds** with the original
+contention defaults and shared keys disabled. All 15 `BatchClusteringTest` tests,
+including the new regression, and all 3 `ReservoirServiceTest` tests passed.
+`MainVerticleTest.testOaiDatestamp` also passed, checking the datestamp behavior of
+normal single-record deletion. Checkstyle passed. The pre-fix regression failure is recorded in
+`/tmp/reservoir-356-regression-before.log`, and the passing run in
+`/tmp/reservoir-356-fix-validation.log`.
