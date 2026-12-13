@@ -109,14 +109,20 @@ public final class GlobalRecordRepository {
   /**
    * Lock a global record by its natural key for a delete. Take it before touching cluster
    * metadata, in the same order as ingest (global record row before cluster_meta rows).
+   * Return only the locked UUID: subsequent statements must not re-evaluate the natural key,
+   * which could match a replacement committed after this statement's snapshot.
    */
-  public Future<Void> lockForDeleteByKey(SqlClient client, String localId, SourceId sourceId,
+  public Future<List<UUID>> lockForDeleteByKey(SqlClient client, String localId, SourceId sourceId,
       int sourceVersion) {
     String sql = "SELECT id FROM " + table()
         + " WHERE local_id = $1 AND source_id = $2 AND source_version = $3 FOR UPDATE";
     return client.preparedQuery(sql)
         .execute(Tuple.of(localId, sourceId.toString(), sourceVersion))
-        .mapEmpty();
+        .map(rows -> {
+          List<UUID> ids = new ArrayList<>(rows.rowCount());
+          rows.forEach(row -> ids.add(row.getUUID(0)));
+          return ids;
+        });
   }
 
   /**
@@ -135,16 +141,6 @@ public final class GlobalRecordRepository {
       rows.forEach(row -> ids.add(row.getUUID(0)));
       return ids;
     });
-  }
-
-  /** Delete a single global record by its natural key. */
-  public Future<Void> deleteByKey(SqlClient client, String localId, SourceId sourceId,
-      int sourceVersion) {
-    String sql = "DELETE FROM " + table()
-        + " WHERE local_id = $1 AND source_id = $2 AND source_version = $3";
-    return client.preparedQuery(sql)
-        .execute(Tuple.of(localId, sourceId.toString(), sourceVersion))
-        .mapEmpty();
   }
 
   /** Delete global records by id. */

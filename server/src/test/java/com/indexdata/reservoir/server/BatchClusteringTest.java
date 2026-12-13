@@ -539,6 +539,55 @@ public class BatchClusteringTest extends TestBase {
         storage.ingest().delete("r", new SourceId(source), 1));
   }
 
+  /** A replacement committed after the locking query's snapshot was never locked by it. */
+  @Test
+  public void deleteSkipsReplacementCommittedWhileLocking() throws Exception {
+    UUID original = record("r", "A");
+    UUID replacement = UUID.randomUUID();
+    String records = storage.db().tables().globalRecords();
+    String meta = storage.db().tables().clusterMeta();
+    LocalDateTime datestamp = LocalDateTime.of(2000, 1, 1, 0, 0);
+    Promise<Void> removed = Promise.promise();
+    Promise<Void> replace = Promise.promise();
+    Future<Void> replacing = storage.db().withTransaction(conn -> conn.preparedQuery(
+            "DELETE FROM " + records + " WHERE id = $1")
+        .execute(Tuple.of(original))
+        .onSuccess(_ -> removed.complete())
+        .compose(_ -> replace.future())
+        .compose(_ -> conn.preparedQuery("INSERT INTO " + records
+            + " (id, local_id, source_id, payload) VALUES ($1, 'r', $2, '{}'::jsonb)")
+            .execute(Tuple.of(replacement, source)))
+        .compose(_ -> storage.clustering().assign(conn, replacement,
+            ClusteringCharacterizationTest.keys(batched, "b")))
+        .compose(_ -> conn.preparedQuery("UPDATE " + meta
+            + " SET datestamp = $1 WHERE match_key_config_id = $2")
+            .execute(Tuple.of(datestamp, batched)))
+        .mapEmpty());
+    await(removed.future());
+    Future<Void> deleted;
+    try {
+      deleted = storage.ingest().delete("r", new SourceId(source), 1);
+      // Observe the actual row-lock wait before committing a different UUID at the same key.
+      Awaitility.await().atMost(Duration.ofSeconds(5)).until(() ->
+          await(storage.db().pool().preparedQuery("SELECT count(*) FROM pg_stat_activity"
+                  + " WHERE wait_event_type = 'Lock' AND query = $1")
+              .execute(Tuple.of("SELECT id FROM " + records
+                  + " WHERE local_id = $1 AND source_id = $2 AND source_version = $3 FOR UPDATE")))
+              .iterator().next().getLong(0) > 0);
+    } finally {
+      replace.complete();
+      await(replacing);
+    }
+    await(deleted);
+    assertEquals("An unlocked replacement's cluster must not be touched", datestamp,
+        await(storage.db().pool().preparedQuery("SELECT datestamp FROM " + meta
+                + " WHERE match_key_config_id = $1")
+            .execute(Tuple.of(batched))).iterator().next().getLocalDateTime(0));
+    assertTrue("An unlocked replacement must not be deleted",
+        await(storage.globalRecords().findById(storage.db().pool(), replacement.toString()))
+            .isPresent());
+  }
+
   /**
    * A record that starts matching a CQL delete after the delete locked its records must not be
    * touched or deleted by it: the delete does not hold its row lock, and an update holding it
