@@ -46,7 +46,22 @@ import org.junit.runner.RunWith;
  * than batched initialization and not covered here; STRESS_SHARED_KEYS=true shows it.
  *
  * <p>Set the environment variable STRESS_SEED to repeat a run; the seed is part of every
- * failure message. The operations are repeatable, their interleaving is not.
+ * failure message. The operations are repeatable, their interleaving is not. Rounds share the
+ * seeded data and stop at the first failed assertion.
+ *
+ * <p>Other environment variables, all positive integers, scale the run (defaults in brackets):
+ * STRESS_ROUNDS (3), STRESS_SEED_RECORDS (1500), STRESS_KEYS (800, at least STRESS_WORKERS),
+ * STRESS_WORKERS (8), STRESS_OPS_PER_WORKER (60), STRESS_INIT_BATCH_SIZE (50) and
+ * STRESS_HOT_RECORDS (8). Fewer hot records or smaller initialization batches increase
+ * contention. For example:
+ *
+ * <pre>
+ * STRESS_SEED=-2152592685859587614 STRESS_ROUNDS=100 \
+ *   mvn -B -pl server -am -Dtest=ConcurrencyStressTest -Dsurefire.failIfNoSpecifiedTests=false test
+ * </pre>
+ *
+ * <p>TestBase enables PostgreSQL lock-wait logging and saves the server log to
+ * target/postgresql-logs; a deadlock report there names the statements of every participant.
  */
 @RunWith(VertxUnitRunner.class)
 public class ConcurrencyStressTest extends TestBase {
