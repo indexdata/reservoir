@@ -508,7 +508,11 @@ public class OaiPmhClientService {
     requestOptions.setHeaders(getHttpHeaders(config));
     QueryStringEncoder enc = new QueryStringEncoder(config.getString("url"));
     enc.addParam("verb", "ListRecords");
-    if (!addQueryParameterFromConfig(enc, config, RESUMPTION_TOKEN_LITERAL)) {
+    String resumptionToken = config.getString(RESUMPTION_TOKEN_LITERAL);
+    if (resumptionToken != null && !resumptionToken.isBlank()) {
+      enc.addParam(RESUMPTION_TOKEN_LITERAL, resumptionToken);
+    } else {
+      // a blank token saved by an earlier version means the list was complete
       addQueryParameterFromConfig(enc, config, "from");
       addQueryParameterFromConfig(enc, config, "until");
       addQueryParameterFromConfig(enc, config, "set");
@@ -530,7 +534,9 @@ public class OaiPmhClientService {
     JsonObject config = harvest.config;
     harvest.job = harvest.job.completingPage();
     String oldResumptionToken = config.getString(RESUMPTION_TOKEN_LITERAL);
-    if (resumptionToken == null || resumptionToken.equals(oldResumptionToken)) {
+    // An empty resumptionToken element marks the end of a list (some servers, such as FOLIO).
+    if (resumptionToken == null || resumptionToken.isBlank()
+        || resumptionToken.equals(oldResumptionToken)) {
       moveFromDate(config);
       config.remove(RESUMPTION_TOKEN_LITERAL);
       return Future.failedFuture(error == null ? OAI_ERROR_NORECORDSMATCH : error);
@@ -691,9 +697,11 @@ public class OaiPmhClientService {
       config.clear().mergeIn(checkpoint);
       return Future.failedFuture(error);
     }).compose(_ -> {
-      if (oaiParserStream.getError() != null) {
-        config.clear().mergeIn(checkpoint);
-        return Future.<Void>failedFuture(oaiParserStream.getError());
+      String oaiError = oaiParserStream.getError();
+      if (oaiError != null) {
+        // A complete OAI-PMH error response ends the list: drop the resumption token and
+        // keep "from", so the next harvest starts afresh instead of repeating the error.
+        return endResponse(null, oaiError, harvest);
       }
       return endResponse(oaiParserStream.getResumptionToken(), null, harvest);
     })

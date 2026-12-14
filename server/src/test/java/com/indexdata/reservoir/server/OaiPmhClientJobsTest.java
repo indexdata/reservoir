@@ -33,6 +33,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -398,6 +399,80 @@ public class OaiPmhClientJobsTest extends TestBase {
     assertNotNull(row().getJsonObject("job").getString("error"));
     assertEquals("2020-01-01", row().getJsonObject("config").getString("from"));
     assertNull(row().getUUID("owner"));
+  }
+
+  private void awaitIdle() {
+    Awaitility.await().atMost(Duration.ofSeconds(3)).until(() ->
+        "idle".equals(row().getJsonObject("job").getString("status")));
+  }
+
+  @Test
+  public void oaiErrorAfterResumptionTokenDoesNotStall() throws Exception {
+    // RSRVR-57: FOLIO answers a resumed request with badArgument at the end of the list.
+    List<String> tokens = new ArrayList<>();
+    List<String> froms = new ArrayList<>();
+    serve(request -> {
+      String token = request.getParam("resumptionToken");
+      tokens.add(token);
+      froms.add(request.getParam("from"));
+      request.response().end(token == null
+          ? START + RECORD + "<resumptionToken>t1</resumptionToken>" + END
+          : "<OAI-PMH><error code=\"badArgument\">Missing required parameters: metadataPrefix"
+              + "</error></OAI-PMH>");
+    });
+    await(service.startJob(vertx, storage, id, false));
+    awaitIdle();
+    assertEquals(Arrays.asList(null, "t1"), tokens);
+    JsonObject job = row().getJsonObject("job");
+    assertTrue(job.getString("error"), job.getString("error").startsWith("badArgument"));
+    JsonObject config = row().getJsonObject("config");
+    assertFalse(config.encode(), config.containsKey("resumptionToken"));
+    String from = config.getString("from");
+    assertTrue(from, from.compareTo("2024-01-01") >= 0);
+
+    // the next run starts a new list from the advanced date
+    await(service.startJob(vertx, storage, id, false));
+    awaitIdle();
+    assertEquals(Arrays.asList(null, "t1", null, "t1"), tokens);
+    assertEquals(from, froms.get(2));
+  }
+
+  @Test
+  public void emptyResumptionTokenEndsHarvest() throws Exception {
+    AtomicInteger requests = new AtomicInteger();
+    serve(request -> {
+      requests.incrementAndGet();
+      request.response().end(START + RECORD + "<resumptionToken/>" + END);
+    });
+    await(service.startJob(vertx, storage, id, false));
+    awaitIdle();
+    assertEquals(1, requests.get());
+    JsonObject job = row().getJsonObject("job");
+    assertNull(job.getString("error"));
+    assertEquals(Long.valueOf(1), job.getLong("totalRecords"));
+    JsonObject config = row().getJsonObject("config");
+    assertFalse(config.encode(), config.containsKey("resumptionToken"));
+    assertTrue(config.getString("from").compareTo("2024-01-01") >= 0);
+  }
+
+  @Test
+  public void blankSavedResumptionTokenIsIgnored() throws Exception {
+    // jobs stalled by RSRVR-57 have an empty resumption token saved
+    Promise<HttpServerRequest> received = Promise.promise();
+    serve(request -> {
+      received.tryComplete(request);
+      request.response().end(START + END);
+    });
+    await(storage.db().pool().preparedQuery("UPDATE " + storage.db().tables().oaiPmhClients()
+            + " SET config = config || '{\"resumptionToken\": \"\"}'::jsonb WHERE id = $1")
+        .execute(Tuple.of(id)));
+    await(service.startJob(vertx, storage, id, false));
+    HttpServerRequest request = await(received.future());
+    assertNull(request.getParam("resumptionToken"));
+    assertEquals("marc21", request.getParam("metadataPrefix"));
+    assertEquals("2020-01-01", request.getParam("from"));
+    awaitIdle();
+    assertFalse(row().getJsonObject("config").containsKey("resumptionToken"));
   }
 
   @Test
