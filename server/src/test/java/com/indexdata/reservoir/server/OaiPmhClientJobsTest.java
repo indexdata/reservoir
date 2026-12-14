@@ -408,7 +408,8 @@ public class OaiPmhClientJobsTest extends TestBase {
 
   @Test
   public void oaiErrorAfterResumptionTokenDoesNotStall() throws Exception {
-    // RSRVR-57: FOLIO answers a resumed request with badArgument at the end of the list.
+    // RSRVR-57: a resumed request fails, e.g. because the token expired. The rejected token
+    // must not be kept, and "from" must stay inclusive: more records may share 2024-01-01.
     List<String> tokens = new ArrayList<>();
     List<String> froms = new ArrayList<>();
     serve(request -> {
@@ -417,24 +418,33 @@ public class OaiPmhClientJobsTest extends TestBase {
       froms.add(request.getParam("from"));
       request.response().end(token == null
           ? START + RECORD + "<resumptionToken>t1</resumptionToken>" + END
-          : "<OAI-PMH><error code=\"badArgument\">Missing required parameters: metadataPrefix"
-              + "</error></OAI-PMH>");
+          : "<OAI-PMH><error code=\"badResumptionToken\">expired</error></OAI-PMH>");
     });
     await(service.startJob(vertx, storage, id, false));
     awaitIdle();
     assertEquals(Arrays.asList(null, "t1"), tokens);
     JsonObject job = row().getJsonObject("job");
-    assertTrue(job.getString("error"), job.getString("error").startsWith("badArgument"));
+    assertEquals("badResumptionToken: expired", job.getString("error"));
     JsonObject config = row().getJsonObject("config");
     assertFalse(config.encode(), config.containsKey("resumptionToken"));
-    String from = config.getString("from");
-    assertTrue(from, from.compareTo("2024-01-01") >= 0);
+    assertEquals("2024-01-01", config.getString("from"));
 
-    // the next run starts a new list from the advanced date
+    // the next run starts a new list from the last datestamp seen
     await(service.startJob(vertx, storage, id, false));
     awaitIdle();
     assertEquals(Arrays.asList(null, "t1", null, "t1"), tokens);
-    assertEquals(from, froms.get(2));
+    assertEquals("2024-01-01", froms.get(2));
+  }
+
+  @Test
+  public void noRecordsMatchCompletesList() throws Exception {
+    serve(request -> request.response().end(
+        "<OAI-PMH><error code=\"noRecordsMatch\">empty list</error></OAI-PMH>"));
+    await(service.startJob(vertx, storage, id, false));
+    awaitIdle();
+    JsonObject config = row().getJsonObject("config");
+    assertFalse(config.encode(), config.containsKey("resumptionToken"));
+    assertEquals("2020-01-02", config.getString("from"));
   }
 
   @Test
