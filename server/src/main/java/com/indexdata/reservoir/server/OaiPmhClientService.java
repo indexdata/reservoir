@@ -699,9 +699,16 @@ public class OaiPmhClientService {
     }).compose(_ -> {
       String oaiError = oaiParserStream.getError();
       if (oaiError != null) {
-        // A complete OAI-PMH error response ends the list: drop the resumption token and
-        // keep "from", so the next harvest starts afresh instead of repeating the error.
-        return endResponse(null, oaiError, harvest);
+        if (oaiError.startsWith(OAI_ERROR_NORECORDSMATCH)) {
+          // nothing at or after "from": the list is complete
+          return endResponse(null, oaiError, harvest);
+        }
+        // Other errors (e.g. badResumptionToken after expiry) do not prove that the list is
+        // complete. Drop the rejected token, so the next harvest starts a new list, but keep
+        // the inclusive "from", so records sharing the last datestamp are fetched again.
+        config.remove(RESUMPTION_TOKEN_LITERAL);
+        harvest.job = harvest.job.completingPage();
+        return Future.<Void>failedFuture(oaiError);
       }
       return endResponse(oaiParserStream.getResumptionToken(), null, harvest);
     })
