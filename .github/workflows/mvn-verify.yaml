@@ -25,7 +25,7 @@ jobs:
         run: mvn -B verify
       - name: Upload test diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-diagnostics-jar
           path: |
@@ -68,7 +68,7 @@ jobs:
         run: mvn -B -Pnative verify
       - name: Upload test diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-diagnostics-native
           path: |
