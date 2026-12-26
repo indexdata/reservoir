@@ -14,7 +14,7 @@ This document explains establishing a workspace and logging in to the system.
 
 Throughout all Reservoir documentation, using a UNIX-like system is assumed.
 
-These instructions utilise the [httpie](https://httpie.io/cli) command-line client (although of course [curl](https://everything.curl.dev/) could be used instead).
+These instructions utilize the [httpie](https://httpie.io/cli) command-line client (although of course [curl](https://everything.curl.dev/) could be used instead).
 
 This documentation assumes a consortium name "test".
 
@@ -65,12 +65,12 @@ Copy the utility tools over to this RESERVOIR_WORKSPACE.
 (Note these are crude but functional scripts, provided as examples. Operators will develop their own mechanisms.)
 
 ```shell
-cp $ID_WORKSPACE/reservoir/doc/ops/util/export-ini.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/login_no_refresh.py .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/okapi-login.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/verify_env.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/get_reservoir_version.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/status_oai_all.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/export-ini.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/login_no_refresh.py .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/okapi-login.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/verify_env.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/get_reservoir_version.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/status_oai_all.sh .
 ```
 
 ## Do login and verify setup
@@ -92,7 +92,7 @@ Establish the environment:
 CONFIG=config.ini source export-ini.sh
 ```
 
-Now do login to obtain the okapi token and export it (the okapi token will be utilised for Reservoir operations throughout this documentation set):
+Now do login to obtain the okapi token and export it (the okapi token will be utilized for Reservoir operations throughout this documentation set):
 
 ```shell
 source okapi-login.sh

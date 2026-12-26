@@ -12,7 +12,7 @@ This implements the "Gold Rush - Colorado Alliance MARC record match key generat
 
 Each component of the specification is implemented.
 
-This specification removed the component "General Media Designator (GMD)" that was utilised in the 2021 specification, but did not replace it with another component.
+This specification removed the component "General Media Designator (GMD)" that was utilized in the 2021 specification, but did not replace it with another component.
 
 ## Components
 

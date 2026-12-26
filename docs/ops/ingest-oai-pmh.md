@@ -28,13 +28,13 @@ Follow [Setup workspace and login](workspace.md).
 
 Before commencing, ensure that the customer has provided the necessary details, which include the URL (and perhaps authentication credentials), the metadataPrefix, and the set name.
 
-Ensure verbs `Identify` and `ListSets` and `ListMetadataFormats` and `ListRecords` (and with resumptionToken).
+Check that the server answers the verbs `Identify`, `ListSets`, `ListMetadataFormats` and `ListRecords`, including a `ListRecords` request with a `resumptionToken`.
 
-Public resources are often useable via the web browser.
+Public resources are often usable via the web browser.
 
 ## Prepare a job configuration
 
-For the Reservoir "sourceId" we use the upper-case [ISIL](https://en.wikipedia.org/wiki/International_Standard_Identifier_for_Libraries_and_Related_Organizations) (International Standard Identifier for Libraries and Related Organizations). These often utilise the "MARC organization code" (use the LoC [facility](https://www.loc.gov/marc/organizations/org-search.php)).
+For the Reservoir "sourceId" we use the upper-case [ISIL](https://en.wikipedia.org/wiki/International_Standard_Identifier_for_Libraries_and_Related_Organizations) (International Standard Identifier for Libraries and Related Organizations). These often utilize the "MARC organization code" (use the LoC [facility](https://www.loc.gov/marc/organizations/org-search.php)).
 
 For the Reservoir "job identifier" we use a lower-case string composed with a short-name for the institution and the ISIL, e.g. `umn-us-mnu`.
 
@@ -113,10 +113,11 @@ https POST $host/reservoir/pmh-clients/${job}/stop x-okapi-token:$token
 ```
 
 
-For example to clear its "from" date, so as to re-ingest (e.g. perhaps there was some complication with their initial ingest):
+The update replaces the whole configuration. For example, to re-ingest everything (perhaps there was a problem with the initial ingest),
+clear its "from" date by sending a configuration without a `from` property, such as the original `${job}.json`:
 
 ```shell
-https PUT $host/reservoir/pmh-clients/${job} x-okapi-token:$token ${job}.json
+https PUT $host/reservoir/pmh-clients/${job} x-okapi-token:$token < ${job}.json
 ```
 
 and then "start" the job again.
@@ -157,7 +158,7 @@ See [API docs](https://s3.amazonaws.com/indexdata-docs/api/reservoir/reservoir.h
 If this is a new sourceVersion to replace the previous, then when happy do delete the previous sourceVersion.
 This makes the new sourceVersion become the current collection.
 
-Refer to [Finalise and delete old sourceVersion](miscellaneous.md#finalise-and-delete-old-sourceversion).
+Refer to [Finalize and delete old sourceVersion](miscellaneous.md#finalize-and-delete-old-sourceversion).
 
 ## Manage ongoing ingests
 

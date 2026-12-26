@@ -8,7 +8,7 @@
 
 ## Overview
 
-Matchkeys utilise some specific elements from MARC bibliographic records to generate a unique string which identifies common records that describe the same instance.
+Matchkeys utilize some specific elements from MARC bibliographic records to generate a unique string which identifies common records that describe the same instance.
 
 The matchkeys in this directory are implemented with JavaScript.
 
@@ -28,7 +28,7 @@ The [js/matchkeys/goldrush2024](goldrush2024) implements the "Gold Rush - Colora
 
 ### deepdish
 
-The [js/matchkeys/deepdish](deepdish) returns an array of matchkeys, utilising the "Gold Rush - Colorado Alliance MARC record match key generation" (specification dated 4 December 2024), and the fields "020 International Standard Book Number (ISBN)" and "022 International Standard Serial Number (ISSN)" and "024 Other Standard Identifier".
+The [js/matchkeys/deepdish](deepdish) returns an array of matchkeys, utilizing the "Gold Rush - Colorado Alliance MARC record match key generation" (specification dated 4 December 2024), and the fields "020 International Standard Book Number (ISBN)" and "022 International Standard Serial Number (ISSN)" and "024 Other Standard Identifier".
 
 ### malort
 
@@ -36,7 +36,7 @@ The [js/matchkeys/malort](malort) creates single record clusters by returning an
 
 ### isxn
 
-The [js/matchkeys/isxn](isxn) for clustering simply around isbn/issn and allow searching on them via SRU.
+The [js/matchkeys/isxn](isxn) clusters records simply by ISBN/ISSN and allows searching on them via SRU.
 
 ## Matchkeys tests of development code
 
