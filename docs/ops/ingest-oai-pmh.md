@@ -28,9 +28,9 @@ Follow [Setup workspace and login](workspace.md).
 
 Before commencing, ensure that the customer has provided the necessary details, which include the URL (and perhaps authentication credentials), the metadataPrefix, and the set name.
 
-Ensure verbs `Identify` and `ListSets` and `ListMetadataFormats` and `ListRecords` (and with resumptionToken).
+Check that the server answers the verbs `Identify`, `ListSets`, `ListMetadataFormats` and `ListRecords`, including a `ListRecords` request with a `resumptionToken`.
 
-Public resources are often useable via the web browser.
+Public resources are often usable via the web browser.
 
 ## Prepare a job configuration
 
@@ -113,10 +113,12 @@ https POST $host/reservoir/pmh-clients/${job}/stop x-okapi-token:$token
 ```
 
 
-For example to clear its "from" date, so as to re-ingest (e.g. perhaps there was some complication with their initial ingest):
+The update replaces the whole configuration. For example, to re-ingest everything (perhaps there was a problem with the initial ingest),
+send a configuration without the `from` and `resumptionToken` properties, such as the original `${job}.json`.
+(If a `resumptionToken` is left in, the job continues the earlier harvest instead of starting from the beginning.)
 
 ```shell
-https PUT $host/reservoir/pmh-clients/${job} x-okapi-token:$token ${job}.json
+https PUT $host/reservoir/pmh-clients/${job} x-okapi-token:$token < ${job}.json
 ```
 
 and then "start" the job again.

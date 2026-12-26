@@ -19,7 +19,7 @@ The license change to AGPL v3 has been consented to by all contributors to this 
 A service that provides a clustering storage of metadata for Data Integration purposes.
 Optimized for fast storage and retrieval performance.
 
-This project has three subprojects:
+This project has two subprojects:
 
 * `util` -- A library with utilities to convert and normalize XML, JSON and MARC.
 * `server` -- The reservoir storage server. This is the FOLIO module: mod-reservoir
@@ -66,7 +66,7 @@ One binary is created when using the native profile:
 
 You will need Postgres 12 or later.
 
-You can create an empty database and a user with, e.g:
+You can create an empty database and a user with, e.g.:
 
 ```
 sudo -u postgres psql
@@ -181,13 +181,16 @@ different plan from the ordinary cached prepared statement and warm its buffers;
 use PostgreSQL `auto_explain` if the actual statement's plan is needed.
 
 Counters and plan budgets are in memory, scoped to one execution. Resuming an async
-job after a process failure starts new counters and a new plan budget. Progress
-counts represent attempted records, including work that could subsequently roll
-back; the job API remains the source for committed progress. An async final status
-of `stopped` can mean completion, cancellation or loss of the claim; consult the job
-API for the outcome. Synchronous initialization reports `not_found` when the pool
-is missing (HTTP 404), `completed` on success, and `failed` on error. For comparison, use the same matcher revision and fresh pools
-on both datasets and retain the final summaries as well as the sampled plans.
+job after a process failure starts new counters and a new plan budget. As with the
+metrics above, progress counts include work that may later roll back, and a final
+async status of `stopped` does not tell completion from cancellation; consult the job
+API for committed progress and the outcome. Synchronous initialization reports
+`not_found` when the pool is missing (HTTP 404), `completed` on success, and `failed`
+on error.
+
+To compare initialization performance on two datasets, initialize a fresh pool for
+each with the same matcher revision, and keep the final summaries and sampled plans
+from both runs.
 
 ## Running without Okapi
 
@@ -288,13 +291,13 @@ docker run -e DB_HOST=host.docker.internal \
   -e DB_USERNAME=folio \
   -e DB_PASSWORD=folio \
   -e DB_DATABASE=folio_modules \
-  -p 8081:8081 --name reservoir reservoir-jit:latest
+  -p 8081:8081 --name reservoir reservoir-native:latest
 ```
 
 **Note**: The magic host `host.docker.internal` is required to access the DB and may be only available in Docker Desktop.
 If it is not defined you can specify it by passing `--add-host=host.docker.internal:<docker bridge net IP>` to the run command.
 
-**Note**: Those docker build and run commands do work as-is with [Colima](https://github.com/abiosoft/colima).
+**Note**: The `docker build` and `docker run` commands above also work unchanged with [Colima](https://github.com/abiosoft/colima).
 
 The JIT image configures container-optimized JVM defaults in `JAVA_TOOL_OPTIONS`:
 Java 25 compact object headers (`-XX:+UseCompactObjectHeaders`), cgroup memory awareness (`-XX:MaxRAMPercentage=70.0`),
@@ -321,9 +324,11 @@ are passed directly in the entrypoint. The old `DEFAULT_JAVA_OPTS`, `JAVA_OPTS`
 and `GRAAL_OPTS` variables are no longer interpreted by the JIT images;
 move custom options to `JDK_JAVA_OPTIONS`.
 
-Reservoir reads `HTTP_PORT` directly (default `8081`). System properties and JSON
-configuration (`http.port` or the legacy `port`) take precedence over this
-environment variable. This needs no shell expansion.
+Reservoir listens on port `8081` by default. To change it, set the environment
+variable `HTTP_PORT`, which is the easiest way in a container, or the system property
+`http.port` (the examples above use its legacy name, `-Dport`). System properties and
+JSON configuration (`http.port` or `port`) take precedence over `HTTP_PORT`. If you
+change the port, change the `-p` mapping of `docker run` to match.
 
 **Note on image licensing**: The default JIT Docker image published from this repository uses _Oracle GraalVM_
 and therefore includes components licensed under Oracle's
@@ -348,7 +353,7 @@ GraalVM CE may have slightly different performance characteristics compared to O
 
 ## Installing with Helm
 
-Helm chart is published to the GitHub packages repository to simplify installation on Kubernetes. The chart uses the GraalVM JIT image by default.
+A Helm chart is published to the GitHub packages repository to simplify installation on Kubernetes. The chart uses the GraalVM JIT image by default.
 
 You can install the chart to your current cluster context with:
 
@@ -396,7 +401,7 @@ The following query parameters are recognized:
  * `fileName`: optional parameter for specifying the name of the uploaded file
  * `localIdPath`: optional parameter for specifying where to find local identifier
     (default is `$.marc.fields[*].001`)
- * `xmlFixing`: optional boolean parameter, if `true` an attempt is made to remove invalid characters (e.g control chars)
+ * `xmlFixing`: optional boolean parameter, if `true` an attempt is made to remove invalid characters (e.g. control chars)
     from the XML input, `false` by default
 
 These query parameters are for debugging and performance testing only:
@@ -487,8 +492,8 @@ complexity.
 See further information about [matchers](https://github.com/indexdata/reservoir-scripts)
 and [operations documentation](docs/ops/README.md).
 
-To configure a matcher, first load an appropriate code module, e.g a simple `jsonpath`
-module with a matcher that works for __Marc-in-Json__ payload could be defined like this:
+To configure a matcher, first load an appropriate code module, e.g. a simple `jsonpath`
+module with a matcher that works for __MARC-in-JSON__ payload could be defined like this:
 
 ```
 cat title-matcher.json
@@ -596,8 +601,8 @@ curl -HX-Okapi-Tenant:$OKAPI_TENANT -HContent-type:application/json \
 
 ## OAI-PMH client
 
-The OAI-PMH client is executing in the server. It is an alternative to
-ingesting records via the command-line client mentioned earlier.
+The OAI-PMH client runs in the server. It is an alternative to
+uploading record files (see [Ingest record files](#ingest-record-files)).
 Commands are sent to the server to initiate the client operations.
 
 ### OAI-PMH client configuration
@@ -713,7 +718,6 @@ the `X-Okapi-Tenant` and `X-Okapi-Token` headers using the invoke feature of Oka
 
 ```
 curl "$OKAPI_URL/_/invoke/tenant/$OKAPI_TENANT/reservoir/oai?set=title&verb=ListRecords"
-
 ```
 Note: this obviously only works if Okapi is proxying requests to the module
 
@@ -721,7 +725,7 @@ The OAI server delivers 1000 identifiers/records at a time. This limit can be
 increased with a non-standard query parameter `limit`. The service returns resumption token
 until the full set is retrieved.
 
-The OAI-PMH server returns MarcXML and expects that the payload provides MARC-in-JSON format under the `marc` key.
+The OAI-PMH server returns MARCXML and expects that the payload provides MARC-in-JSON format under the `marc` key.
 
 ## SRU server
 
@@ -736,7 +740,7 @@ curl -HX-Okapi-Tenant:$OKAPI_TENANT \
   "$OKAPI_URL/reservoir/sru?query=rec.id%3D<cluster UUID>"
 ```
 
-(`%3D` is the encoded `=' part of the query parameter value)
+(`%3D` is the encoded `=` part of the query parameter value)
 
 It is not necessary to specify the pool for this single cluster lookup because the cluster ID is
 unique across all pools.
@@ -770,7 +774,6 @@ properly initialized, an SRU search such as the following is supported.
 ```
 curl -HX-Okapi-Tenant:$OKAPI_TENANT \
   "$OKAPI_URL/reservoir/sru?query=isbn%3D<isbn>"
-
 ```
 
 ## Transformers
@@ -784,7 +787,7 @@ Example transformer:
 ```
 cat js/transformers/marc-transformer.mjs
         export function transform(clusterStr) {
-          let cluster = JSON.parse(cluster);
+          let cluster = JSON.parse(clusterStr);
           let recs = cluster.records;
           //merge all marc recs
           const out = {};
@@ -843,7 +846,7 @@ curl -G -HX-Okapi-Tenant:$OKAPI_TENANT $OKAPI_URL/reservoir/clusters/touch \
 
 Harvest operations against slow OAI-PMH servers may take a long time and appear idle which can cause timeouts in NAT gateways or firewalls.
 
-Reservoir enables _TCP keepalive_ for client sockets in an attempt to workaround OAI-PMH idle resets. The following values are used:
+Reservoir enables _TCP keepalive_ for client sockets in an attempt to work around OAI-PMH idle resets. The following values are used:
 
   * `tcp_keepalive_idle` `45s`
   * `tcp_keepalive_interval` `45s`
@@ -888,7 +891,7 @@ In `ingress-nginx` the following annotations should be used:
 
 ### Issue tracker
 
-See project [RSRVR](https://index-data.atlassian.net/jira/software/c/projects/RSRVR/issues) .
+See project [RSRVR](https://index-data.atlassian.net/jira/software/c/projects/RSRVR/issues).
 
 ### ModuleDescriptor
 
