@@ -140,9 +140,9 @@ Note the current `sourceVersion` of each ingest source.
 Use a daily process to assess the [Show all jobs status](ingest-oai-pmh.md#show-all-jobs-status) operation.
 After daily ingests have completed, jobs should be in "idle" state.
 
-If any have an "error" or have been running for an unusually long time or lost their resumptionToken, then will need investigation.
+Investigate any job that has an "error", has been running for an unusually long time, or has lost its resumptionToken.
 
-However some OAI-PMH servers present an "error" message when they reach idle state, but is not actually an error. It is just their strange way of indicating that there are no more records to deliver.
+However, some OAI-PMH servers return an "error" message when they have no more records to deliver. That is not a real error, just their way of saying the harvest is complete.
 
 ### Count records regularly
 

@@ -65,12 +65,12 @@ Copy the utility tools over to this RESERVOIR_WORKSPACE.
 (Note these are crude but functional scripts, provided as examples. Operators will develop their own mechanisms.)
 
 ```shell
-cp $ID_WORKSPACE/reservoir/doc/ops/util/export-ini.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/login_no_refresh.py .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/okapi-login.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/verify_env.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/get_reservoir_version.sh .
-cp $ID_WORKSPACE/reservoir/doc/ops/util/status_oai_all.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/export-ini.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/login_no_refresh.py .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/okapi-login.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/verify_env.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/get_reservoir_version.sh .
+cp $ID_WORKSPACE/reservoir/docs/ops/util/status_oai_all.sh .
 ```
 
 ## Do login and verify setup

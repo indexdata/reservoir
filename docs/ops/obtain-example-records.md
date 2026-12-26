@@ -97,7 +97,7 @@ c7b565b0-585f-4f3f-a7e0-f70ba892c512
 Get the OAI records using each `clusterId`:
 
 ```
-https GET "$host/_/invoke/tenant/${tenant}/reservoir/oai?verb=GetRecord&identifier=c1b15f92-3729-4684-9ff5-77b3e4569e9e" \
+https GET "$host/_/invoke/tenant/${tenant}/reservoir/oai?verb=GetRecord&identifier=oai:c1b15f92-3729-4684-9ff5-77b3e4569e9e" \
   > records/oai-cluster-goldrush-1.xml
 ```
 
