@@ -2,7 +2,9 @@ package com.indexdata.reservoir.server;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 
 import com.indexdata.reservoir.server.metrics.IngestMetricsMicrometer;
@@ -12,6 +14,7 @@ import io.micrometer.core.instrument.Timer;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.file.FileSystem;
 import io.vertx.core.http.HttpResponseExpectation;
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
@@ -172,6 +175,155 @@ public class UploadTest extends TestBase {
           assertThat(matcherTimer.count(), is(matcherBefore));
           assertThat(storingTimer.count(), is(storingBefore + 4L));
           assertThat(parsingTimer.count(), is(parsingBefore + 4L));
+          return null;
+        })
+        .onComplete(context.asyncAssertSuccess());
+  }
+
+  @Test
+  public void uploadFilesIngestedInOrder(TestContext context) {
+    // files in one request must be ingested in order: insert, delete, insert, delete, ...
+    MultipartForm requestForm = MultipartForm.create();
+    int rounds = 5;
+    for (int i = 0; i < rounds; i++) {
+      requestForm
+          .binaryFileUpload("records", "marc3-" + i + ".mrc", marc3marcBuffer, "application/marc")
+          .binaryFileUpload("records", "marc1-delete-" + i + ".xml", marc1xmlBuffer, "text/xml");
+    }
+
+    webClient.postAbs(OKAPI_URL + "/reservoir/upload")
+        .putHeader(XOkapiHeaders.TENANT, TENANT_1)
+        .putHeader(XOkapiHeaders.PERMISSIONS, "[\"" + PERM_PREFIX + "." + "SOURCE-6" + "\"]")
+        .addQueryParam("xmlFixing", "true")
+        .addQueryParam("sourceId", "SOURCE-6")
+        .addQueryParam("sourceVersion", "1")
+        .sendMultipartForm(requestForm)
+        .expecting(HttpResponseExpectation.SC_OK)
+        .compose(res -> {
+          JsonObject responseBody = res.bodyAsJsonObject();
+          assertThat(responseBody.getJsonObject("marc3-0.mrc").getInteger("inserted"), is(3));
+          for (int i = 1; i < rounds; i++) {
+            assertThat(responseBody.getJsonObject("marc3-" + i + ".mrc").getInteger("inserted"),
+                is(1));
+            assertThat(responseBody.getJsonObject("marc3-" + i + ".mrc").getInteger("updated"),
+                is(2));
+          }
+          return webClient.getAbs(OKAPI_URL + "/reservoir/records")
+              .addQueryParam("query", "sourceId = SOURCE-6")
+              .putHeader(XOkapiHeaders.TENANT, TENANT_1)
+              .send()
+              .expecting(HttpResponseExpectation.SC_OK);
+        })
+        .map(res -> {
+          assertThat(res.bodyAsJsonObject().getJsonArray("items").size(), is(2));
+          return null;
+        })
+        .onComplete(context.asyncAssertSuccess());
+  }
+
+  @Test
+  public void uploadFailureRespondsAfterAllFiles(TestContext context) {
+    // First file is rejected; the error must not be returned until the later files are
+    // ingested. The rejected part is large, so the request only completes if it is drained.
+    SourceId sourceId = new SourceId("SOURCE-7");
+    Counter insertedCounter = IngestMetricsMicrometer.createCounter(sourceId, "inserted");
+    Counter deletedCounter = IngestMetricsMicrometer.createCounter(sourceId, "deleted");
+    double insertedBefore = insertedCounter.count();
+    double deletedBefore = deletedCounter.count();
+
+    MultipartForm requestForm = MultipartForm.create()
+        .binaryFileUpload("records", "bad.txt", Buffer.buffer(new byte[8 * 1024 * 1024]),
+            "text/plain");
+    int rounds = 5;
+    for (int i = 0; i < rounds; i++) {
+      requestForm
+          .binaryFileUpload("records", "marc3-" + i + ".mrc", marc3marcBuffer, "application/marc")
+          .binaryFileUpload("records", "marc1-delete-" + i + ".xml", marc1xmlBuffer, "text/xml");
+    }
+
+    webClient.postAbs(OKAPI_URL + "/reservoir/upload")
+        .putHeader(XOkapiHeaders.TENANT, TENANT_1)
+        .putHeader(XOkapiHeaders.PERMISSIONS, "[\"" + PERM_PREFIX + "." + "SOURCE-7" + "\"]")
+        .addQueryParam("xmlFixing", "true")
+        .addQueryParam("sourceId", "SOURCE-7")
+        .addQueryParam("sourceVersion", "1")
+        .sendMultipartForm(requestForm)
+        .expecting(HttpResponseExpectation.SC_BAD_REQUEST)
+        .map(res -> {
+          assertThat(res.bodyAsString(), is("Unsupported content-type: text/plain"));
+          // every round must be done when the response is sent: 3 inserts in the first
+          // round, then 1 per round (the other 2 records are updates), 1 delete per round
+          assertThat(insertedCounter.count(), is(insertedBefore + 3.0 + (rounds - 1)));
+          assertThat(deletedCounter.count(), is(deletedBefore + rounds));
+          return null;
+        })
+        .onComplete(context.asyncAssertSuccess());
+  }
+
+  @Test
+  public void uploadParseFailureDrainsRemainder(TestContext context) {
+    // A supported file fails parsing at its start, with most of it still unread, after the
+    // parser and pipe have installed their handlers. The remainder must be drained, so the
+    // request completes, and the next file must still be ingested. Here the parser
+    // (MappingReadStream) drains its input itself after the error; the drain in
+    // UploadService is for files that fail before a parser is attached, which
+    // uploadFailureRespondsAfterAllFiles covers.
+    SourceId sourceId = new SourceId("SOURCE-9");
+    Counter insertedCounter = IngestMetricsMicrometer.createCounter(sourceId, "inserted");
+    double insertedBefore = insertedCounter.count();
+
+    MultipartForm requestForm = MultipartForm.create()
+        .binaryFileUpload("records", "bad.mrc", Buffer.buffer(new byte[8 * 1024 * 1024]),
+            "application/marc")
+        .binaryFileUpload("records", "marc3.mrc", marc3marcBuffer, "application/marc");
+
+    webClient.postAbs(OKAPI_URL + "/reservoir/upload")
+        .putHeader(XOkapiHeaders.TENANT, TENANT_1)
+        .putHeader(XOkapiHeaders.PERMISSIONS, "[\"" + PERM_PREFIX + "." + "SOURCE-9" + "\"]")
+        .addQueryParam("sourceId", "SOURCE-9")
+        .addQueryParam("sourceVersion", "1")
+        .sendMultipartForm(requestForm)
+        .expecting(HttpResponseExpectation.SC_BAD_REQUEST)
+        .map(res -> {
+          assertThat(insertedCounter.count(), is(insertedBefore + 3.0));
+          return null;
+        })
+        .onComplete(context.asyncAssertSuccess());
+  }
+
+  @Test
+  public void uploadIngestFailureWaitsForPendingWrites(TestContext context) {
+    // First file is MARCXML truncated at the end, so it fails during ingest after some of
+    // its records were written. The next file deletes the last of those records; it must
+    // still be ingested, after the failing file, and the error must be reported.
+    // Note: with files this small the failing file's inserts are done before the delete
+    // gets to the database, so this does not catch a missing wait for pending writes.
+    String truncated = marc3xmlBuffer.toString().replace("</collection>", "<record>");
+    // delete the last record written before the parse error instead of the first
+    String delete = marc1xmlBuffer.toString().replace("   73209622 //r823", "   11224466 ");
+    MultipartForm requestForm = MultipartForm.create()
+        .binaryFileUpload("records", "marc3-truncated.xml", Buffer.buffer(truncated), "text/xml")
+        .binaryFileUpload("records", "marc1-delete.xml", Buffer.buffer(delete), "text/xml");
+
+    webClient.postAbs(OKAPI_URL + "/reservoir/upload")
+        .putHeader(XOkapiHeaders.TENANT, TENANT_1)
+        .putHeader(XOkapiHeaders.PERMISSIONS, "[\"" + PERM_PREFIX + "." + "SOURCE-8" + "\"]")
+        .addQueryParam("xmlFixing", "true")
+        .addQueryParam("sourceId", "SOURCE-8")
+        .addQueryParam("sourceVersion", "1")
+        .sendMultipartForm(requestForm)
+        .expecting(HttpResponseExpectation.SC_BAD_REQUEST)
+        .compose(res -> webClient.getAbs(OKAPI_URL + "/reservoir/records")
+            .addQueryParam("query", "sourceId = SOURCE-8")
+            .putHeader(XOkapiHeaders.TENANT, TENANT_1)
+            .send()
+            .expecting(HttpResponseExpectation.SC_OK))
+        .map(res -> {
+          JsonArray items = res.bodyAsJsonObject().getJsonArray("items");
+          assertThat(items.size(), greaterThan(0));
+          for (int i = 0; i < items.size(); i++) {
+            assertThat(items.getJsonObject(i).getString("localId"), not(startsWith("11224466")));
+          }
           return null;
         })
         .onComplete(context.asyncAssertSuccess());
