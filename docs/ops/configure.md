@@ -21,7 +21,7 @@ Follow [Setup workspace and login](workspace.md).
 
 (Refer to detailed notes at Reservoir [Configuring matchers](../../README.md#configuring-matchers).)
 
-Matchkeys utilise some specific elements from MARC bibliographic records to generate a unique string which identifies common records that describe the same instance.
+Matchkeys utilize some specific elements from MARC bibliographic records to generate a unique string which identifies common records that describe the same instance.
 The various matchers implementations are explained at the [indexdata/reservoir-scripts](https://github.com/indexdata/reservoir-scripts) repository.
 
 Show the current pools and modules for this particular Reservoir server:
@@ -64,7 +64,7 @@ Check progress with:
 https GET "$host/reservoir/config/pools/goldrush2024/initializations" x-okapi-token:$token
 ```
 
-The count and statistics can be done only after the initialisation has completed.
+The count and statistics can be done only after the initialization has completed.
 
 ```shell
 https GET "$host/reservoir/clusters?poolId=goldrush2024&count=exact&limit=0" x-okapi-token:$token
@@ -92,7 +92,7 @@ Initialize the pool, as [explained](#initialize-the-pool) above.
 
 A pool can declare multiple matchers. See [example](https://github.com/indexdata/reservoir-scripts/blob/main/js/matchers/goldrush2024/config-pool-goldrush2024-isxn.json).
 
-Reservoir will utilise each matcher and create a union of match values. This avoids duplicating matcher source code across multiple JavaScript files.
+Reservoir will utilize each matcher and create a union of match values. This avoids duplicating matcher source code across multiple JavaScript files.
 
 ## Do transformers configuration
 

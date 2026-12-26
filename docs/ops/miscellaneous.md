@@ -3,10 +3,10 @@
 <!-- $GH_FOLIO/okapi/doc/md2toc -l 2 -h 4 miscellaneous.md -->
 * [Gateway timeout](#gateway-timeout)
 * [Touch](#touch)
-* [Finalise and delete old sourceVersion](#finalise-and-delete-old-sourceversion)
+* [Finalize and delete old sourceVersion](#finalize-and-delete-old-sourceversion)
 * [Investigate issues with records ingest](#investigate-issues-with-records-ingest)
     * [Follow Reservoir logs with kubectl](#follow-reservoir-logs-with-kubectl)
-    * [Ensure configure localIdPath when ingest record files](#ensure-configure-localidpath-when-ingest-record-files)
+    * [Set localIdPath when ingesting record files](#set-localidpath-when-ingesting-record-files)
     * [Use xmlFixing parameter](#use-xmlfixing-parameter)
     * [Investigate the MARC data](#investigate-the-marc-data)
     * [Structural problems with MARC records](#structural-problems-with-marc-records)
@@ -50,7 +50,7 @@ https POST "$host/reservoir/clusters/touch?count=exact&limit=0&query=poolId==gol
 NOTE: Whenever the Transformer script for a particular consortium
 is modified, then its Reservoir configuration needs the [Reload transformers configuration](configure.md#reload-transformers-configuration).
 
-## Finalise and delete old sourceVersion
+## Finalize and delete old sourceVersion
 
 When satisfied with the ingest of sourceVersion=2, then delete the old previous sourceVersion. This will leave the new sourceVersion to become the current collection.
 This operation could take over 90 minutes for a large collection, and will result in NGINX Gateway timeout, but behind-the-scenes the deletion is happening.
@@ -87,7 +87,7 @@ Some tips ...
 
 As [explained](ingest-oai-pmh.md#follow-reservoir-logs).
 
-### Ensure configure localIdPath when ingest record files
+### Set localIdPath when ingesting record files
 
 See advice at [Ingest record files](../../README.md#ingest-record-files) about `localIdPath` parameter. Different LMS use a different field for the `localId` in the MARC records. The default is `001`.
 
@@ -140,9 +140,9 @@ Note the current `sourceVersion` of each ingest source.
 Use a daily process to assess the [Show all jobs status](ingest-oai-pmh.md#show-all-jobs-status) operation.
 After daily ingests have completed, jobs should be in "idle" state.
 
-If any have an "error" or have been running for an unusually long time or lost their resumptionToken, then will need investigation.
+Investigate any job that has an "error", has been running for an unusually long time, or has lost its resumptionToken.
 
-However some OAI-PMH servers present an "error" message when they reach idle state, but is not actually an error. It is just their strange way of indicating that there are no more records to deliver.
+However, some OAI-PMH servers return an "error" message when they have no more records to deliver. That is not a real error, just their way of saying the harvest is complete.
 
 ### Count records regularly
 
@@ -160,7 +160,7 @@ Perhaps there was an ingest configuration issue.
 Sometimes it is appropriate to just re-ingest over the top of the current `sourceVersion`.
 Other times better to completely replace with a new one.
 
-See the section [Finalise and delete old sourceVersion](#finalise-and-delete-old-sourceversion).
+See the section [Finalize and delete old sourceVersion](#finalize-and-delete-old-sourceversion).
 
 #### Delete specific records
 

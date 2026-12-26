@@ -19,7 +19,7 @@
 
 ## Matchkeys
 
-Matchkeys utilise some specific elements from MARC bibliographic records to generate a unique string which identifies common records that describe the same instance.
+Matchkeys utilize some specific elements from MARC bibliographic records to generate a unique string which identifies common records that describe the same instance.
 
 The various matchkeys implementations are explained at [js/matchkeys](matchkeys).
 
@@ -66,7 +66,7 @@ collects MARC fields from all member records and creates field `999_10` for each
 #### 999 12 (online items)
 ```
 {
-  "i": "instutionName",
+  "i": "institutionName",
   "l": "localId",
   "s": "sourceId",
   "t": "type",
