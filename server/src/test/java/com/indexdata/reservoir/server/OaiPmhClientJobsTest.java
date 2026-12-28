@@ -466,6 +466,18 @@ public class OaiPmhClientJobsTest extends TestBase {
   }
 
   @Test
+  public void byteOrderMarkIsSkipped() throws Exception {
+    // RSRVR-58: Polaris sends a UTF-8 byte order mark before the XML declaration
+    serve(request -> request.response().end(
+        "\uFEFF<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" + START + RECORD + END));
+    await(service.startJob(vertx, storage, id, false));
+    awaitIdle();
+    JsonObject job = row().getJsonObject("job");
+    assertNull(job.getString("error"));
+    assertEquals(Long.valueOf(1), job.getLong("totalRecords"));
+  }
+
+  @Test
   public void blankSavedResumptionTokenIsIgnored() throws Exception {
     // jobs stalled by RSRVR-57 have an empty resumption token saved
     Promise<HttpServerRequest> received = Promise.promise();

@@ -17,6 +17,7 @@ import io.vertx.core.file.OpenOptions;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
 import javax.xml.stream.XMLStreamConstants;
@@ -77,6 +78,68 @@ public class XmlParserTest {
     // we are violating the contract by using push after end
     XmlMapperException e = Assert.assertThrows(XmlMapperException.class, () -> xmlMapper.push(xml2));
     assertThat(e.getMessage(), is("Still have 1 unread bytes"));
+  }
+
+  static List<Integer> eventsFromChunks(Mapper<Buffer, Buffer> fixer, Buffer... chunks) {
+    XmlMapper xmlMapper = new XmlMapper();
+    List<Integer> events = new ArrayList<>();
+    for (Buffer chunk : chunks) {
+      Buffer input = chunk;
+      if (fixer != null) {
+        fixer.push(chunk);
+        input = fixer.poll();
+      }
+      if (input != null) {
+        xmlMapper.push(input);
+        drain(xmlMapper, events);
+      }
+    }
+    if (fixer != null) {
+      fixer.end();
+      xmlMapper.push(fixer.poll());
+      drain(xmlMapper, events);
+    }
+    xmlMapper.end();
+    drain(xmlMapper, events);
+    return events;
+  }
+
+  static void drain(XmlMapper xmlMapper, List<Integer> events) {
+    for (XMLStreamReader r = xmlMapper.poll(); r != null; r = xmlMapper.poll()) {
+      events.add(r.getEventType());
+    }
+  }
+
+  @Test
+  public void byteOrderMark() {
+    Buffer xml = Buffer.buffer("\uFEFF<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<a/>");
+    for (int i = 0; i <= xml.length(); i++) {
+      for (int j = i; j <= xml.length(); j++) {
+        for (Mapper<Buffer, Buffer> fixer : Arrays.asList(null, new XmlFixerMapper())) {
+          List<Integer> events = eventsFromChunks(fixer,
+              xml.getBuffer(0, i), xml.getBuffer(i, j), xml.getBuffer(j, xml.length()));
+          assertThat("split at " + i + "," + j, events, contains(XMLStreamConstants.START_DOCUMENT,
+              XMLStreamConstants.START_ELEMENT, XMLStreamConstants.END_ELEMENT,
+              XMLStreamConstants.END_DOCUMENT));
+        }
+      }
+    }
+  }
+
+  @Test
+  public void incompleteByteOrderMark() {
+    Buffer xml = Buffer.buffer("<a/>");
+    for (byte[] start : List.of(new byte[] {(byte) 0xEF}, new byte[] {(byte) 0xEF, (byte) 0xBB})) {
+      Buffer bom = Buffer.buffer(start);
+      Assert.assertThrows(XmlMapperException.class, () -> eventsFromChunks(null, bom));
+      Assert.assertThrows(XmlMapperException.class, () -> eventsFromChunks(null, bom, xml));
+    }
+  }
+
+  @Test
+  public void doubleByteOrderMark() {
+    Buffer xml = Buffer.buffer("\uFEFF\uFEFF<a/>");
+    Assert.assertThrows(XmlMapperException.class, () -> eventsFromChunks(null, xml));
   }
 
   @Test
