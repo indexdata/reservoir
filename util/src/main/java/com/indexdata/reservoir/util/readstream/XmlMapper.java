@@ -88,7 +88,6 @@ public class XmlMapper
 
   private void feed(byte[] bytes) {
     try {
-      // always start at 0, as Aalto 1.4.0 computes a wrong end for other start offsets
       parser.getInputFeeder().feedInput(bytes, 0, bytes.length);
     } catch (XMLStreamException e) {
       throw new XmlMapperException(e);
