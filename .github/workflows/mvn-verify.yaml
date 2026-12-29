@@ -4,6 +4,19 @@ on:
     branches: [master]
   pull_request:
 
+# Maven repository caching (instead of setup-graalvm's `cache: maven`):
+# - Each job has its own cache, as the jar and native builds need different plugins.
+# - When pom.xml files change, restore-keys falls back to the job's newest cache, so only
+#   new or changed artifacts are downloaded from Maven Central.
+# - The key includes the month, so master starts a fresh cache each month and old
+#   artifact versions do not pile up. PRs (which never save) may also fall back to an
+#   older month, so they do not download everything before master has saved this month.
+# - Only master pushes save. PRs restore master's cache; a cache saved by a PR could not
+#   be used by master after merge and would only use up the repository's cache quota.
+# - The save step comes right after the Maven step, so it runs only when the Maven build
+#   succeeded (the repository is then complete). Later steps such as the native startup
+#   check do not use or change the Maven repository, so their outcome does not matter.
+
 jobs:
   mvn-verify-jar:
     name: mvn-verify
@@ -14,7 +27,18 @@ jobs:
         with:
           java-version: '25'
           distribution: 'graalvm'
-          cache: 'maven'
+      - name: Get month for the Maven cache key
+        id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Maven repository
+        id: maven-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ steps.month.outputs.month }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-${{ steps.month.outputs.month }}-
+            ${{ github.event_name == 'pull_request' && format('maven-{0}-{1}-', runner.os, github.job) || '' }}
       - name: Show GraalVM and Java versions
         run: |
           echo "GRAALVM_HOME: $GRAALVM_HOME"
@@ -23,6 +47,14 @@ jobs:
           native-image --version
       - name: Run the Maven verify phase
         run: mvn -B verify
+      - name: Save Maven repository
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+          steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}
       - name: Upload test diagnostics
         if: always()
         uses: actions/upload-artifact@v7
@@ -55,7 +87,18 @@ jobs:
         with:
           java-version: '25'
           distribution: 'graalvm'
-          cache: 'maven'
+      - name: Get month for the Maven cache key
+        id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Maven repository
+        id: maven-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ steps.month.outputs.month }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-${{ steps.month.outputs.month }}-
+            ${{ github.event_name == 'pull_request' && format('maven-{0}-{1}-', runner.os, github.job) || '' }}
       - name: Show GraalVM and Java versions
         run: |
           echo "GRAALVM_HOME: $GRAALVM_HOME"
@@ -66,6 +109,14 @@ jobs:
         env:
           GRAALVM_QUICK_BUILD: 'true'
         run: mvn -B -Pnative verify
+      - name: Save Maven repository
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+          steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}
       - name: Upload test diagnostics
         if: always()
         uses: actions/upload-artifact@v7
