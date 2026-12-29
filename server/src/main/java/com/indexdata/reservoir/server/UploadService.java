@@ -49,14 +49,25 @@ public class UploadService {
         request.setExpectMultipart(true);
         List<Future<IngestStats>> futures = new ArrayList<>();
         IngestStatsByFile statsByFile = new IngestStatsByFile();
-        request.uploadHandler(upload ->
-            futures.add(
-              uploadContent(ctx, upload, params, upload.filename(), upload.contentType())
-                .onSuccess(statsByFile::addStats))
-        );
+        // Ingest files one at a time, in the order they were sent, so that a later file
+        // (e.g. with deletes) sees the effect of an earlier one. Each upload is paused
+        // (buffered, with back-pressure on the request) until the previous one is done.
+        request.uploadHandler(upload -> {
+          upload.pause();
+          Future<IngestStats> previous = futures.isEmpty()
+              ? Future.succeededFuture() : futures.getLast();
+          futures.add(previous
+              .transform(x ->
+                  uploadContent(ctx, upload, params, upload.filename(), upload.contentType()))
+              .onSuccess(statsByFile::addStats)
+              // drain whatever is left of a failed upload, so the request can complete
+              .onFailure(e -> upload.handler(null).endHandler(null).resume()));
+        });
         Promise<IngestStatsByFile> promise = Promise.promise();
+        // join, not all: respond only when every queued file is done, also after a failure,
+        // so no records change after the client has its response
         request.endHandler(e1 ->
-            Future.all(futures).map(res -> statsByFile).onComplete(promise));
+            Future.join(futures).map(res -> statsByFile).onComplete(promise));
         future = promise.future();
       } else {
         future = uploadContent(ctx, request, params, params.fileName, params.contentType)
@@ -79,6 +90,7 @@ public class UploadService {
           log.info("Total size {}", sz.get());
           promise.complete();
         });
+        readStream.resume();
         return promise.future(); // a null pointer is returned
       }
       Storage storage = new Storage(ctx.vertx(), Tenant.get(ctx), ctx.request().method());
